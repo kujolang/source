@@ -39,7 +39,9 @@ Run `npm run test:scale` to exercise concurrent-process coordination.
 
 The JSON store writes each record independently. A `submitChange` writes the
 Change, then the Work, then the Session as three separate files; a crash
-between them leaves a partial state. SQLite makes those writes atomic.
+between them leaves a partial state. SQLite makes the synchronous operations
+listed below atomic. This guarantee does not extend to asynchronous Source
+service methods or HTTP workflows.
 
 The multi-record operations in `source.js` are now wrapped in
 `store.transaction(...)`:
@@ -81,11 +83,21 @@ The JSON store's `transaction(fn)` is a no-op wrapper — it keeps the interface
 uniform but does **not** provide atomicity. This is a documented limitation, not
 a silent claim.
 
+`SqliteStore` does not implement `transactionAsync`. Source's asynchronous
+service wrapper therefore cannot roll back a multi-step operation on SQLite:
+for example, a failed workflow-creation audit can leave the workflow persisted.
+Use PostgreSQL for asynchronous serving paths that require atomic mutation and
+audit. Do not pass asynchronous callbacks to the synchronous `transaction(fn)`
+API. Proper async support requires explicit connection ownership, serialization
+and coordination with synchronous callers; simply awaiting inside the existing
+shared transaction-depth counter is unsafe. This remains an open integrity gap,
+tracked in the second 2026-11-29 pre-release audit.
+
 ## What this delivers vs. what it does not
 
 **Delivers:**
 
-- ACID transactions across records (the core value).
+- ACID transactions across records for synchronous transaction callbacks.
 - Single-file durability (WAL, crash-safe).
 - The same interface, so `Source`, `CapabilityService`, and `nextId` work
   unchanged.

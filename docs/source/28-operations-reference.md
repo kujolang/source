@@ -76,7 +76,14 @@ during workflow fan-out. Batch requests are rate-limited by item count, so
 batching cannot bypass per-agent admission policy.
 Clients should send an `Idempotency-Key` on retriable single or batch enqueue
 requests; Source hashes that scoped key into the durable job dedupe key so
-agent retries do not create duplicate work.
+agent retries do not create duplicate work. Reusing a key with a different job
+kind, payload, organization/project/work scope, attempts limit, priority or
+prerequisite set now returns HTTP `409` (`JOB_KEY_CONFLICT` for direct store
+callers). Batch conflicts roll back the entire batch, including concurrent
+conflicts. A valid replay returns the persisted job's scheduling metadata; it
+does not reschedule work. Omitted keys remain supported. Explicit client
+`dedupeKey` values must be nonempty strings within the existing request-body
+budget; their full value is hashed. Internal store keys allow240 characters. Keys are never coerced or truncated.
 
 Postgres-backed workers can claim deferred jobs through `src/job-queue.js`.
 Claims use row locking with `SKIP LOCKED` and a bounded per-project burst (8 by
@@ -237,3 +244,12 @@ existing deployment requirement for database fencing and Git compare-and-swap.
 
 Repository file responses preserve leading and trailing UTF-8 whitespace from
 Git; callers that need normalized text must explicitly normalize it themselves.
+
+Project visibility changes hydrate and write repository metadata in batches of
+at most 1,000 records (32 concurrent fallback operations), preserving all
+repositories. PostgreSQL organization, project, principal and workflow creation
+commits the record changes and audit together; ID allocation may still leave
+gaps after failure. Human creation hashes passwords asynchronously without
+changing their salt, scrypt parameters or stored format. These rollback guarantees
+require a backend with `transactionAsync`; see the SQLite limitations above in
+[the SQLite guide](20-sqlite-store.md).

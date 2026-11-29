@@ -74,3 +74,15 @@ Integration points:
 - `12-threat-model.md` — T13 (credential leakage) and T23 (denial of service).
 - `18-source-submit.md` — the contribution flow that is now rate-limited and
   scanned.
+
+## Admission under saturation
+
+The in-memory limiter maintains one expiry-index entry per active bucket. A new
+key at capacity checks the earliest expiry instead of scanning every client.
+Different route windows retain their fixed-window semantics. The index never
+grows beyond the configured bucket count, and `reset()` clears both structures.
+
+`maxKeys` and `windowMs` must be positive safe integers; `limit` must be a
+nonnegative safe integer (zero denies requests). Costs must be finite and retain
+the existing clamp to 1–1,000. Invalid route settings fail at server creation, and
+the limiter validates requests before delegating to a storage backend.

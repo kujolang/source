@@ -1,0 +1,55 @@
+{
+  "baseline": "9a2ce9c",
+  "node": "v26.12.1",
+  "saturation": {
+    "before": {
+      "activeKeys": 10000,
+      "deniedRequests": 100,
+      "mapEntryVisits": 1000000
+    },
+    "after": {
+      "activeKeys": 10000,
+      "deniedRequests": 100,
+      "mapEntryVisits": 0
+    }
+  },
+  "hashing": {
+    "before": {
+      "humanCreations": 8,
+      "timerTicksDuringCreation": 0,
+      "passwordsVerified": 8
+    },
+    "after": {
+      "humanCreations": 8,
+      "timerTicksDuringCreation": 308,
+      "passwordsVerified": 8
+    }
+  },
+  "visibility": {
+    "before": {
+      "repositoriesUpdated": 2505,
+      "peakPendingFixtureIO": 2505,
+      "individualReads": 2505,
+      "individualWrites": 2506,
+      "readBatches": [],
+      "writeBatches": []
+    },
+    "after": {
+      "repositoriesUpdated": 2505,
+      "peakPendingFixtureIO": 1,
+      "individualReads": 0,
+      "individualWrites": 1,
+      "readBatches": [
+        1000,
+        1000,
+        505
+      ],
+      "writeBatches": [
+        1000,
+        1000,
+        505
+      ]
+    }
+  },
+  "limits": "Local work counts and event-loop progress; not end-to-end capacity or production latency."
+}

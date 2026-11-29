@@ -1,0 +1,9 @@
+{
+  "finding": "H2-08",
+  "status": "open",
+  "backend": "SQLite",
+  "asyncTransactionImplemented": false,
+  "auditRejected": true,
+  "persistedWorkflows": 1,
+  "impact": "Failed asynchronous creation remains durable despite its rejected audit."
+}
