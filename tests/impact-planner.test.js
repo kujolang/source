@@ -58,3 +58,17 @@ test('malformed inventory fails conservatively and sensitive transitive consumer
   model.impact.dependencies = [null];
   assert.equal(planVerification(candidate('src/shared/a.js'), model).conservative, true);
 });
+
+
+test('worklist closure is invariant to reversed edges, cycles and overlapping prefixes', () => {
+  const edges = Array.from({ length: 200 }, (_, i) => ({ from: `src/unit-${String(i+1).padStart(3,'0')}/`, to: `src/unit-${String(i).padStart(3,'0')}/` }));
+  edges.push({ from: 'src/unit-000/', to: 'src/unit-200/' }, { from: 'src/consumer/', to: 'src/unit-100/deeper/' });
+  const input = candidate('src/unit-000/file');
+  const model = { ...policy, impact: { ...policy.impact, dependencies: edges } };
+  const expected = planVerification(input, model);
+  let reads = 0;
+  const reversed = [...edges].reverse().map(edge => ({ from: edge.from, get to() { reads++; return edge.to; } }));
+  assert.deepEqual(planVerification(input, { ...model, impact: { ...model.impact, dependencies: reversed } }), expected);
+  assert.ok(expected.affected.includes('src/consumer/'));
+  assert.ok(reads <= edges.length * 2, 'edge inputs are validated and captured once');
+});

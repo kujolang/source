@@ -181,7 +181,7 @@ test('independent-head discovery preserves exact reports while avoiding pairwise
   const f = await fixture(t);
   const proposals = await Promise.all(Array.from({ length: 10 }, (_, i) => f.proposal(`independent-${i}`, (cwd) => writeFile(path.join(cwd, `independent-${i}`), `${i}`))));
   const reference = new IntegrationPlanner(f.bare);
-  reference.independentHeads = async () => new Set(); // Retain the original all-pairs inference path.
+  reference.ancestryIndex = async () => null; reference.independentHeads = async () => new Set(); // Retain the original all-pairs inference path.
   let actualCalls = 0; let referenceCalls = 0;
   const actualAncestor = f.planner.ancestor.bind(f.planner), referenceAncestor = reference.ancestor.bind(reference);
   f.planner.ancestor = (...args) => { actualCalls++; return actualAncestor(...args); };
@@ -189,7 +189,7 @@ test('independent-head discovery preserves exact reports while avoiding pairwise
   const input = { baseCommit: f.base, proposals };
   assert.deepEqual(await f.planner.assemble(input), await reference.assemble(input));
   assert.equal(referenceCalls, 100);
-  assert.equal(actualCalls, 10, 'only each proposal base/history check remains');
+  assert.equal(actualCalls, 0, 'batch graph replaces all pairwise ancestry checks');
 });
 
 test('maximal-head pruning preserves dependent histories, duplicates and explicit dependency failures', async (t) => {
@@ -197,7 +197,7 @@ test('maximal-head pruning preserves dependent histories, duplicates and explici
   const parent = await f.proposal('parent', cwd => writeFile(path.join(cwd, 'parent'), 'parent'));
   const child = await f.proposal('child', cwd => writeFile(path.join(cwd, 'child'), 'child'), parent.headCommit);
   const sibling = await f.proposal('sibling', cwd => writeFile(path.join(cwd, 'sibling'), 'sibling'));
-  const reference = new IntegrationPlanner(f.bare); reference.independentHeads = async () => new Set();
+  const reference = new IntegrationPlanner(f.bare); reference.ancestryIndex = async () => null; reference.independentHeads = async () => new Set();
   for (const proposals of [
     [parent, child, sibling],
     [parent, { ...child, baseCommit: f.base }, sibling],

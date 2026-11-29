@@ -20,11 +20,15 @@ export function planVerification(candidate, policy) {
   if (model.sensitivePaths != null && (!Array.isArray(model.sensitivePaths) || !model.sensitivePaths.every(prefix))) return all('sensitive path policy is invalid', paths);
   if ((model.failurePaths || []).some((root) => paths.some((file) => related(file, root)))) return all('operator-trusted failure history requires the full suite', paths);
   const affected = new Set(paths);
-  for (let changed = true; changed;) {
-    changed = false;
-    for (const edge of model.dependencies) {
-      if (!affected.has(edge.from) && [...affected].some((file) => related(file, edge.to))) {
-        affected.add(edge.from); changed = true;
+  // Each newly affected prefix visits each still-unresolved edge at most once.
+  // Snapshot edges once: no growing-set copies or repeated fixed-point passes.
+  const pending = new Set(model.dependencies.map(({ from, to }) => ({ from, to })));
+  const queue = [...paths];
+  for (let index = 0; index < queue.length; index++) {
+    for (const edge of pending) {
+      if (affected.has(edge.from)) { pending.delete(edge); continue; }
+      if (related(queue[index], edge.to)) {
+        affected.add(edge.from); queue.push(edge.from); pending.delete(edge);
       }
     }
   }

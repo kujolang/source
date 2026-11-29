@@ -76,13 +76,20 @@ export function evaluateVerification({ candidate, policy, receipts, now = Date.n
   validateVerificationPolicy(policy);
   const plan = planVerification(candidate, policy);
   const selected = new Set(plan.checks.map((check) => check.id));
+  if (!candidate || !hash.test(candidate.id) || !oid.test(candidate.headCommit) || !oid.test(candidate.tree)) throw new Error('invalid exact candidate identity');
+  const policyHash = digest(policy);
+  const byIdentity = new Map();
+  // Hash each attestation once, scoped to this evaluation (never a trust cache).
+  for (const receipt of receipts) {
+    const { id, recordedAt, ...content } = receipt;
+    if (id !== digest(content) || receipt.candidateId !== candidate.id || receipt.commit !== candidate.headCommit || receipt.tree !== candidate.tree || receipt.policyHash !== policyHash || receipt.provenance !== 'authorized-service-attestation') continue;
+    if (!byIdentity.has(receipt.identity)) byIdentity.set(receipt.identity, []);
+    byIdentity.get(receipt.identity).push(receipt);
+  }
   const checks = policy.checks.filter((check) => selected.has(check.id)).map((check) => {
-    const identity = verificationIdentity(candidate, policy, check.id);
+    const identity = digest({ version: 1, candidate: { id: candidate.id, commit: candidate.headCommit, tree: candidate.tree }, policy: policyHash, check });
     if (forReuse && !check.deterministic) return { checkId: check.id, satisfied: false, reason: 'environment-dependent check must rerun' };
-    const matching = receipts.filter((receipt) => {
-      const { id, recordedAt, ...content } = receipt;
-      return id === digest(content) && receipt.identity === identity && receipt.candidateId === candidate.id && receipt.commit === candidate.headCommit && receipt.tree === candidate.tree && receipt.policyHash === digest(policy) && check.producers.includes(receipt.producer) && receipt.provenance === 'authorized-service-attestation';
-    }).sort((a, b) => b.execution.finishedAt - a.execution.finishedAt || Number(a.execution.status === 'pass') - Number(b.execution.status === 'pass') || b.recordedAt - a.recordedAt || a.id.localeCompare(b.id));
+    const matching = (byIdentity.get(identity) || []).filter((receipt) => check.producers.includes(receipt.producer)).sort((a, b) => b.execution.finishedAt - a.execution.finishedAt || Number(a.execution.status === 'pass') - Number(b.execution.status === 'pass') || b.recordedAt - a.recordedAt || a.id.localeCompare(b.id));
     const latest = matching[0];
     if (!latest) return { checkId: check.id, satisfied: false, reason: 'no receipt for exact candidate, policy and inputs' };
     if (latest.expiresAt <= now) return { checkId: check.id, satisfied: false, reason: 'receipt expired' };

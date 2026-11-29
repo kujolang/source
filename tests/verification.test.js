@@ -70,3 +70,20 @@ test('producer and original execution metadata must match independently of artif
   assert.throws(() => validateVerificationPolicy({ ...policy, checks: [] }), /1-100/);
   assert.notEqual(digest(policy), digest({ ...policy, version: '2' }));
 });
+
+
+test('many selected checks hash each receipt once and preserve latest failure ties', () => {
+  const multi = structuredClone(policy);
+  multi.checks = Array.from({ length: 20 }, (_, i) => ({ ...multi.checks[0], id: `check-${i}` }));
+  const receipts = multi.checks.flatMap((check) => ['pass', 'fail'].map(status => {
+    const execution = { ...receipt(status).execution, identity: verificationIdentity(candidate, multi, check.id) };
+    return createVerificationReceipt({ candidate, policy: multi, checkId: check.id, producer: { id: 'verifier', type: 'service' }, execution, artifactRef: { hash: 'd'.repeat(64) }, now: 10000 });
+  }));
+  let visits = 0;
+  const observed = receipts.map(r => Object.defineProperty({ ...r }, 'version', { enumerable: true, get() { visits++; return r.version; } }));
+  const result = evaluateVerification({ candidate, policy: multi, receipts: observed, now: 11000 });
+  assert.equal(visits, receipts.length);
+  assert.equal(result.ok, false);
+  assert.ok(result.checks.every(check => check.reason === 'latest execution fail'));
+  assert.deepEqual(result, evaluateVerification({ candidate, policy: multi, receipts: [...receipts].reverse(), now: 11000 }));
+});
