@@ -448,9 +448,9 @@ export function createServer(src, { port = 8790, tls, host, trustProxy = false, 
   for (const [name, value] of Object.entries({ maxJsonBodyBytes, maxJobPayloadBytes, maxJobQueueDepth, maxWorkflowJobs, maxGitBodyBytes, maxChunkedGitBodyBytes, maxGitResponseBytes, maxConnections, gitTimeoutMs })) {
     if (!Number.isSafeInteger(value) || value < 1) throw new Error(`${name} must be a positive safe integer`);
   }
-  const limiter = new RateLimiter({ maxKeys: rateLimit.maxKeys || 100_000, store: rateLimit.store || src.store });
+  const limiter = new RateLimiter({ maxKeys: rateLimit.maxKeys ?? 100_000, store: rateLimit.store || src.store });
   const gitSlots = new Semaphore({ capacity: gitConcurrency, queue: gitQueue });
-  const gitTenantSlots = new KeyedSemaphore({ capacity: gitTenantConcurrency, queue: gitTenantQueue, maxKeys: rateLimit.maxKeys || 100_000 });
+  const gitTenantSlots = new KeyedSemaphore({ capacity: gitTenantConcurrency, queue: gitTenantQueue, maxKeys: rateLimit.maxKeys ?? 100_000 });
   const chunkedGitSlots = new Semaphore({ capacity: Math.max(1, Math.min(4, gitConcurrency)), queue: Math.max(0, Math.min(32, gitQueue)) });
   const artifactSlots = new Semaphore({
     capacity: Math.min(256, Math.max(1, Math.trunc(artifactConcurrency))),
@@ -469,6 +469,8 @@ export function createServer(src, { port = 8790, tls, host, trustProxy = false, 
     login: { limit: 20, windowMs: 60_000, ...(rateLimit.login || {}) },
     session: { limit: 30, windowMs: 60_000, ...(rateLimit.session || {}) },
   };
+
+  for (const budget of Object.values(limits)) RateLimiter.validate(budget);
 
   const handler = async (req, res) => {
     const state = server.metrics;

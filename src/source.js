@@ -190,8 +190,10 @@ export class Source {
     const tx = typeof this.store.transactionAsync === 'function'
       ? (fn) => this.store.transactionAsync(fn)
       : (fn) => fn();
-    await tx(async () => write(`${this._orgRel(id)}/org.json`, org));
-    await audit({ event: 'org.create', orgId: id, name });
+    await tx(async () => {
+      await write(`${this._orgRel(id)}/org.json`, org);
+      await audit({ event: 'org.create', orgId: id, name });
+    });
     return org;
   }
 
@@ -273,11 +275,13 @@ export class Source {
     const id = await nextIdAsync(this.store, 'project');
     const project = createProject({ id, slug, name, description, visibility, ownerOrg: orgId });
     const rel = this._projectRel(orgId, id);
-    await this._asyncWriteMany([
-      [`${rel}/project.json`, project],
-      [`${rel}/policy.json`, defaultPolicy()],
-    ]);
-    await this._asyncAudit({ event: 'project.create', orgId, projectId: id, name });
+    await this._asyncTransaction(async () => {
+      await this._asyncWriteMany([
+        [`${rel}/project.json`, project],
+        [`${rel}/policy.json`, defaultPolicy()],
+      ]);
+      await this._asyncAudit({ event: 'project.create', orgId, projectId: id, name });
+    });
     return project;
   }
 
@@ -299,8 +303,13 @@ export class Source {
       project.description = String(description || '').slice(0, 10_000);
       project.visibility = visibility;
       if (Array.isArray(project.repositories)) {
-        const repos = await Promise.all(project.repositories.map((id) => this.getRepositoryAsync(orgId, projectId, id)));
-        await Promise.all(repos.filter(Boolean).map((repo) => this._asyncWrite(`${this._projectRel(orgId, projectId)}/repos/${repo.id}.json`, { ...repo, visibility })));
+        const rel = `${this._projectRel(orgId, projectId)}/repos`;
+        const repos = (await readJsonBatch(this.store, project.repositories.map(id => `${rel}/${id}.json`))).filter(Boolean);
+        for (let offset = 0; offset < repos.length; offset += 1000) {
+          const entries = repos.slice(offset, offset + 1000).map(repo => [`${rel}/${repo.id}.json`, { ...repo, visibility }]);
+          if (typeof this.store.writeJsonManyAsync === 'function') await this._asyncWriteMany(entries);
+          else await mapConcurrent(entries, 32, ([recordPath, value]) => this._asyncWrite(recordPath, value));
+        }
       }
       await this._asyncWrite(`${this._projectRel(orgId, projectId)}/project.json`, project);
       await this._asyncAudit({ event: 'project.update', orgId, projectId, visibility });
@@ -479,10 +488,12 @@ export class Source {
 
   async createPrincipalAsync({ type, name, password } = {}) {
     const id = await nextIdAsync(this.store, 'principal');
-    const passwordHash = type === 'human' && password ? this._hashPassword(password) : null;
+    const passwordHash = type === 'human' && password ? await this._hashPasswordAsync(password) : null;
     const principal = createPrincipal({ id, type, name, passwordHash });
-    await this._asyncWrite(`principals/${id}.json`, principal);
-    await this._asyncAudit({ event: 'principal.create', principalId: id, type, name });
+    await this._asyncTransaction(async () => {
+      await this._asyncWrite(`principals/${id}.json`, principal);
+      await this._asyncAudit({ event: 'principal.create', principalId: id, type, name });
+    });
     return this._publicPrincipal(principal);
   }
 
@@ -496,6 +507,13 @@ export class Source {
     if (typeof password !== 'string' || password.length < 12) throw new Error('human password must be at least 12 characters');
     const salt = randomBytes(16);
     return `scrypt$${salt.toString('hex')}$${scryptSync(password, salt, 32).toString('hex')}`;
+  }
+
+  async _hashPasswordAsync(password) {
+    if (typeof password !== 'string' || password.length < 12) throw new Error('human password must be at least 12 characters');
+    const salt = randomBytes(16);
+    const hash = await scryptAsync(password, salt, 32);
+    return `scrypt$${salt.toString('hex')}$${hash.toString('hex')}`;
   }
 
   verifyPrincipalPassword(principalId, password) {
@@ -1742,8 +1760,10 @@ export class Source {
       source,
       createdAt: new Date().toISOString(),
     };
-    await this._asyncWrite(this._workflowRel(orgId, projectId, id), workflow);
-    await this._asyncAudit({ event: 'workflow.create', orgId, projectId, workflowId: id, name, triggers: workflow.triggers });
+    await this._asyncTransaction(async () => {
+      await this._asyncWrite(this._workflowRel(orgId, projectId, id), workflow);
+      await this._asyncAudit({ event: 'workflow.create', orgId, projectId, workflowId: id, name, triggers: workflow.triggers });
+    });
     return workflow;
   }
 
