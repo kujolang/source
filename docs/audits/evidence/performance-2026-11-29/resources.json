@@ -1,0 +1,18 @@
+{
+  "capabilities": {
+    "grants": 1000,
+    "coldSynchronousRecordReads": 1000,
+    "warmRecordReads": 0,
+    "expiredRefreshSynchronousReads": 1000
+  },
+  "export": {
+    "files": 1,
+    "bytes": 67108864,
+    "commit": "d711035f4c9bdb85289b6a17ad2adf1424bb3ee1",
+    "tree": "913b3da75f2d44a36f3bf939d9fbe31259023148",
+    "baselineExternalBytes": 3858061,
+    "observedPeakExternalBytes": 138616199,
+    "externalDeltaBytes": 134758138,
+    "method": "single 64 MiB regular file; periodic external memory sampling plus post-call sample; one process; --expose-gc before export; sampling may miss peaks; not an RSS or concurrency benchmark"
+  }
+}

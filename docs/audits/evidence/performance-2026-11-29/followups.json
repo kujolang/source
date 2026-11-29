@@ -1,0 +1,81 @@
+{
+  "project": "source",
+  "baseline": "df7d66a",
+  "duplicatesSkipped": [],
+  "rejected": [
+    "routine verification summaries",
+    "resolved historical findings",
+    "unmeasured speculative optimizations"
+  ],
+  "items": [
+    {
+      "finding": "PERF-01",
+      "capture": "cap_ddef64db-8f10-48b2-ae1c-3d22d99b72ee",
+      "signal": "sig_91b527f9-1ff8-4a63-bceb-d09acbe67ba3",
+      "retrieval": "exact ID, finding ID and concept passed"
+    },
+    {
+      "finding": "PERF-02",
+      "capture": "cap_57c404d2-407c-4c67-8dee-a0edf21bc8f8",
+      "signal": "sig_925c5a62-6270-4265-be27-564feab96018",
+      "retrieval": "exact ID and concept passed",
+      "concept": "200-edge"
+    },
+    {
+      "finding": "PERF-03",
+      "capture": "cap_225e0484-133d-4cb1-8148-ff5d0ed09180",
+      "retrieval": "exact ID and concept passed",
+      "concept": "ancestry"
+    },
+    {
+      "finding": "PERF-04",
+      "capture": "cap_0593a195-ecc0-4946-b272-46a88c899853",
+      "retrieval": "exact ID and concept passed",
+      "concept": "cursor"
+    },
+    {
+      "finding": "PERF-05",
+      "capture": "cap_8633968d-0c46-4687-a792-65ea601fd960",
+      "signal": "sig_149bbda6-1945-4b37-8d0f-7d534e4a8a5b",
+      "retrieval": "exact ID and concept passed",
+      "concept": "backlog"
+    },
+    {
+      "finding": "PERF-06",
+      "capture": "cap_82d60a16-6966-416a-a9bd-33c638801524",
+      "retrieval": "exact ID and concept passed",
+      "concept": "metadata"
+    },
+    {
+      "finding": "PERF-07",
+      "capture": "cap_1079426a-1654-4439-b656-25e553f41936",
+      "retrieval": "exact ID and concept passed",
+      "concept": "assembly"
+    },
+    {
+      "finding": "PERF-08",
+      "capture": "cap_af0e9300-dd42-4f8f-aeba-20a8e17ce4d2",
+      "signal": "sig_82312280-4306-434b-bf70-132b7ee31e97",
+      "retrieval": "exact ID and concept passed",
+      "concept": "bulk record read"
+    },
+    {
+      "finding": "PERF-09",
+      "capture": "cap_6b5c3d16-aa91-447c-abe7-82a4a996911b",
+      "retrieval": "exact ID and concept passed",
+      "concept": "base64"
+    },
+    {
+      "finding": "PERF-10",
+      "capture": "cap_599f6291-c30f-4063-a930-9143ef2cf9ba",
+      "retrieval": "exact ID and concept passed",
+      "concept": "export"
+    },
+    {
+      "finding": "PERF-11",
+      "capture": "cap_2dcf270a-b1ce-4fc7-b72f-233e21afacc7",
+      "retrieval": "exact ID and concept passed",
+      "concept": "capability-cache"
+    }
+  ]
+}

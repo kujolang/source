@@ -1,0 +1,54 @@
+{
+  "node": "v26.12.1",
+  "method": "real Git; count assembly subprocesses only; setup and correctness ancestry checks excluded; no throughput claim",
+  "results": [
+    {
+      "shape": "independent",
+      "count": 12,
+      "commands": {
+        "cat-file": 25,
+        "merge-base --independent": 1,
+        "merge-base --is-ancestor": 12,
+        "diff": 12,
+        "merge-tree": 12,
+        "show": 12,
+        "commit-tree": 12,
+        "rev-parse": 1,
+        "update-ref": 1
+      },
+      "allProposalsRetained": true
+    },
+    {
+      "shape": "chain",
+      "count": 12,
+      "commands": {
+        "cat-file": 25,
+        "merge-base --independent": 1,
+        "merge-base --is-ancestor": 133,
+        "diff": 12,
+        "merge-tree": 12,
+        "show": 12,
+        "commit-tree": 12,
+        "rev-parse": 1,
+        "update-ref": 1
+      },
+      "allProposalsRetained": true
+    },
+    {
+      "shape": "chain",
+      "count": 24,
+      "commands": {
+        "cat-file": 49,
+        "merge-base --independent": 1,
+        "merge-base --is-ancestor": 553,
+        "diff": 24,
+        "merge-tree": 24,
+        "show": 24,
+        "commit-tree": 24,
+        "rev-parse": 1,
+        "update-ref": 1
+      },
+      "allProposalsRetained": true
+    }
+  ]
+}

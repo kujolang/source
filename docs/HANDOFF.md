@@ -1,5 +1,9 @@
 # Source platform handoff — 2026-11-10
 
+## Performance review checkpoint — 2026-11-29
+
+Review at `df7d66a` confirms 11 open findings, including a default work-list bulk-limit failure, repeated receipt hashing, order-sensitive impact traversal, ancestry subprocess amplification, backlog-wide queue claims, metadata reads, long lock scope and export buffering. No implementation fixes in this pass. Installed baseline: 389 pass / 39 skip / zero fail; lint passes. [Prioritized report, measurements and next steps](audits/repository-performance-2026-11-29.md). This checkpoint follows the November 21 fixes; older checkpoints below are historical. Wider capacity remains paused.
+
 ## Artifact-read measurement and fix — 2026-11-12
 
 H12-4 measured and resolved for duplicate content-addressed logs (`57032c6`).
