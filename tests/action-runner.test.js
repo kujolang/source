@@ -225,7 +225,8 @@ test('HTTPS secret provider adapter rotates auth and enforces bounded lease resp
   });
   const expiresAt = new Date(Date.now() + 2_000).toISOString();
   const result = await provider.resolve({ identity: 'agent-1', references: ['TOKEN'], expiresAt, job: { id: 'J-http' } });
-  assert.deepEqual(result, { env: { TOKEN: 'provider-secret' } });
+  assert.deepEqual(result.env, { TOKEN: 'provider-secret' });
+  assert.ok(Date.parse(result.expiresAt) <= Date.parse(expiresAt));
   assert.equal(tokenCalls, 1);
   assert.equal(request.url, 'https://secrets.example.test/api/v1/leases');
   assert.match(request.options.headers.authorization, /^Bearer rotated-token-1$/);
