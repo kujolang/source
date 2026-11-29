@@ -138,3 +138,23 @@ test('released writer leases preserve monotonically increasing fencing tokens', 
   assert.equal(await store.renewWriterLeaseAsync({ owner, fencingToken: first.fencingToken }), null);
   assert.equal((await store.assertWriterLeaseAsync({ owner, fencingToken: next.fencingToken })).fencingToken, next.fencingToken);
 });
+
+
+test('unpaginated work lists span bulk limits and native artifacts share transaction rollback', { skip: !dsn }, async t => {
+  const { Source } = await import('../src/source.js');
+  const schema = `source_bulk_${process.pid}_${Date.now()}`;
+  const store = new PostgresStore({ dsn, schema });
+  t.after(async () => { await store.pool.query(`DROP SCHEMA "${schema}" CASCADE`); await store.closeAsync(); });
+  await store.pool.query(`INSERT INTO "${schema}".records(path,kind,json) SELECT 'orgs/O1/projects/P1/work/W' || lpad(n::text,5,'0') || '.json','work',jsonb_build_object('id',n) FROM generate_series(1,2505) n`);
+  const source = new Source('/unused-bulk-test', { store });
+  const all = await source.listWorkAsync('O1', 'P1');
+  assert.equal(all.length, 2505); assert.equal(all[0].id, 1); assert.equal(all.at(-1).id, 2505);
+  assert.deepEqual((await source.listWorkAsync('O1', 'P1', { cursor: 'W01001', limit: 2 })).map(x => x.id), [1002,1003]);
+  let hash;
+  await assert.rejects(store.transactionAsync(async () => {
+    ({ hash } = await store.putArtifactAsync(Buffer.from('rollback-native-bytes')));
+    assert.deepEqual(await store.getArtifactAsync(hash), Buffer.from('rollback-native-bytes'));
+    throw new Error('roll back artifact');
+  }), /roll back artifact/);
+  assert.equal(await store.getArtifactAsync(hash), null);
+});

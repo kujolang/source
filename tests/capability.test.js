@@ -1,3 +1,4 @@
+import { rmSync } from 'node:fs';
 import { test } from 'node:test';
 import assert from 'node:assert';
 import { freshSource } from './helpers.js';
@@ -127,4 +128,29 @@ test('revoking a hashed grant preserves its stored credential hash', () => {
   service.revoke(issued.id);
   assert.equal(persisted.credential, originalHash);
   assert.equal(service.authorize(issued.credential, 'read_source').reason, 'revoked');
+});
+
+
+test('async grant refresh coalesces callers without synchronous reads and observes revocation during refresh', async t => {
+  const f = freshSource();
+  t.after(() => rmSync(f.dir, { recursive: true, force: true }));
+  const cap = f.src.capabilities.issue({ principalId: f.agent.id, scope: {}, allowed: ['read_source'] });
+  const service = new CapabilityService(f.src.store);
+  const read = f.src.store.readJsonAsync.bind(f.src.store);
+  let reads = 0, release, entered;
+  const reached = new Promise(resolve => { entered = resolve; });
+  const gate = new Promise(resolve => { release = resolve; });
+  f.src.store.readJsonAsync = async path => { reads++; const value = await read(path); if (reads === 1) { entered(); await gate; } return value; };
+  const requests = Array.from({ length: 8 }, () => service.authorizeAsync(cap.credential, 'read_source'));
+  await reached;
+  service.revoke(cap.id);
+  requests.push(service.authorizeAsync(cap.credential, 'read_source'));
+  release();
+  const results = await Promise.all(requests);
+  assert.ok(results.every(result => !result.ok && result.reason === 'revoked'));
+  assert.ok(reads <= 2, 'one initial scan plus one invalidated retry shared by all callers');
+  const original = f.src.store.readJson;
+  f.src.store.readJson = () => { throw new Error('async refresh used sync I/O'); };
+  try { service._cacheAt = 0; assert.equal((await service.authorizeAsync(cap.credential, 'read_source')).reason, 'revoked'); }
+  finally { f.src.store.readJson = original; }
 });

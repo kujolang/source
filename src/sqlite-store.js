@@ -24,6 +24,11 @@ export class SqliteStore {
     this._txDepth = 0;
     fs.mkdirSync(root, { recursive: true });
     this.db = new DatabaseSync(path.join(root, 'source.sqlite'));
+    // UTF-16 ordering matches the JSON store's JavaScript sort, including
+    // supplementary characters. Used only as a derived index key.
+    this.db.function('source_name_key', { deterministic: true }, (value) => {
+      const bytes = Buffer.from(value, 'utf16le'); bytes.swap16(); return bytes;
+    });
     const schema = `
       PRAGMA busy_timeout = 5000;
       PRAGMA journal_mode = WAL;
@@ -32,6 +37,8 @@ export class SqliteStore {
         path TEXT PRIMARY KEY,
         json TEXT NOT NULL
       );
+      CREATE INDEX IF NOT EXISTS records_logical_name ON records(source_name_key(substr(path, 1, length(path) - 5))) WHERE substr(path, -5) = '.json';
+      CREATE INDEX IF NOT EXISTS capabilities_credential ON records(json_extract(json, '$.credential')) WHERE path >= 'capabilities/' AND path < 'capabilities0';
       CREATE TABLE IF NOT EXISTS meta (
         key TEXT PRIMARY KEY,
         value TEXT NOT NULL
@@ -78,7 +85,19 @@ export class SqliteStore {
   // directory. Mirrors the JSON store's readdir of a directory.
   listJson(dirRel, { cursor, limit, includeDirs = false } = {}) {
     const prefix = dirRel.endsWith('/') ? dirRel : `${dirRel}/`;
-    const rows = this.db.prepare('SELECT path FROM records WHERE substr(path, 1, length(?)) = ?').all(prefix, prefix);
+    if (!includeDirs) {
+      const key = 'source_name_key(substr(path, 1, length(path) - 5))';
+      const normalized = prefix.slice(0, -1);
+      const rows = this.db.prepare(`SELECT substr(path, ?, length(path) - ? - 5) AS name FROM records
+        WHERE substr(path, -5) = '.json'
+          AND ${key} >= source_name_key(?) AND ${key} < source_name_key(?)
+          AND instr(substr(path, ?), '/') = 0
+          ${cursor ? `AND ${key} > source_name_key(?)` : ''}
+        ORDER BY ${key} ${Number.isInteger(limit) && limit > 0 ? `LIMIT ${Math.min(limit, 1001)}` : ''}`)
+        .all([...prefix].length + 1, [...prefix].length, prefix, `${normalized}0`, [...prefix].length + 1, ...(cursor ? [prefix + cursor] : []));
+      return rows.map((row) => row.name).filter(Boolean);
+    }
+    const rows = this.db.prepare('SELECT path FROM records WHERE path >= ? AND path < ?').all(prefix, `${prefix.slice(0, -1)}0`);
     const names = rows
       .map((r) => {
         const rest = r.path.slice(prefix.length);
@@ -95,6 +114,13 @@ export class SqliteStore {
     }
     return out;
   }
+
+  getCapabilityByCredential(credential) {
+    const row = this.db.prepare(`SELECT json FROM records WHERE path >= 'capabilities/' AND path < 'capabilities0' AND json_extract(json, '$.credential') = ? LIMIT 1`).get(credential);
+    return row ? JSON.parse(row.json) : null;
+  }
+
+  async getCapabilityByCredentialAsync(credential) { return this.getCapabilityByCredential(credential); }
 
   // --- metadata counters --------------------------------------------------
   getMeta(key) {

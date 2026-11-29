@@ -1,3 +1,4 @@
+import { readJsonBatch } from './store-batch.js';
 // Source — capability issuance and verification.
 //
 // A capability is a bounded grant of authority. The credential is an opaque
@@ -15,6 +16,7 @@ function hashCredential(credential) {
 export class CapabilityService {
   constructor(store) {
     this.store = store;
+    this._generation = 0;
     this._cache = new Map();
     this._cacheAt = 0;
     this._cacheTtlMs = 5_000;
@@ -44,6 +46,7 @@ export class CapabilityService {
     const cap = createCapability({ id, principalId, scope, allowed, denied, expiresAt, credential });
     this.store.writeJson(this._rel(id), this._persisted(cap));
     if (typeof this.store.getCapabilityByCredential !== 'function' && typeof this.store.getCapabilityByCredentialAsync !== 'function') this._cache.set(credential, cap);
+    this._generation += 1; this._cacheAt = 0;
     return cap;
   }
 
@@ -55,6 +58,7 @@ export class CapabilityService {
     if (typeof this.store.writeJsonAsync === 'function') await this.store.writeJsonAsync(this._rel(id), this._persisted(cap));
     else this.store.writeJson(this._rel(id), this._persisted(cap));
     if (typeof this.store.getCapabilityByCredential !== 'function' && typeof this.store.getCapabilityByCredentialAsync !== 'function') this._cache.set(credential, cap);
+    this._generation += 1; this._cacheAt = 0;
     return cap;
   }
 
@@ -80,7 +84,25 @@ export class CapabilityService {
       }
       return null;
     }
-    return this.lookup(credential);
+    if (typeof this.store.getCapabilityByCredential === 'function') return this.lookup(credential);
+    const generation = this._generation; const started = Date.now();
+    if (Date.now() - this._cacheAt >= this._cacheTtlMs) {
+      if (!this._refreshPending) {
+        this._refreshPending = (async () => {
+          const ids = this.store.listJsonAsync ? await this.store.listJsonAsync('capabilities') : this.store.listJson('capabilities');
+          const next = new Map();
+          for (const cap of await readJsonBatch(this.store, ids.map((id) => this._rel(id)))) {
+            if (cap?.credential) next.set(cap.credential, cap);
+          }
+          // A local issue/revoke during the scan invalidates its snapshot.
+          if (generation !== this._generation) return;
+          this._cache = next; this._cacheAt = started;
+        })().finally(() => { this._refreshPending = null; });
+      }
+      await this._refreshPending;
+      if (generation !== this._generation || this._cacheAt === 0) return this.lookupAsync(credential);
+    }
+    return this._cache.get(credential) || null;
   }
 
   _refreshCache() {
@@ -133,6 +155,7 @@ export class CapabilityService {
     if (!cap) return false;
     cap.revoked = true;
     this.store.writeJson(this._rel(id), cap);
+    this._generation += 1;
     this._cache.delete(cap.credential);
     this._cacheAt = 0;
     return true;

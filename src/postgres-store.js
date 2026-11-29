@@ -181,6 +181,23 @@ class PostgresStore {
     return args;
   }
 
+  // Native parameter/results path shares transaction serialization and admission.
+  async _queryAsync(sql, values = []) {
+    const context = this._asyncTransaction.getStore();
+    if (context?.client) {
+      if (context.state !== 'active') throw new Error('Postgres transaction is no longer active');
+      const pending = context.tail.then(() => {
+        if (context.error) throw context.error;
+        return context.client.query({ text: sql, values });
+      });
+      context.tail = pending.then(() => {}, (error) => { context.error ||= error; });
+      return pending;
+    }
+    const release = await this._acquireDbSlot();
+    try { return await this.pool.query({ text: sql, values }); }
+    finally { release(); }
+  }
+
   async _runAsync(sql) {
     const context = this._asyncTransaction.getStore();
     if (context?.client) {
@@ -608,8 +625,12 @@ class PostgresStore {
           CHECK (status IN ('queued', 'leased', 'completed', 'failed', 'cancelled'));
       END IF;
     END $migration$`);
+    this._run(`CREATE INDEX IF NOT EXISTS ${escapeSqlIdent(`${this.projectPrefix}_jobs_scope_priority`)} ON ${this._qualified('jobs')} ((COALESCE(org_id, '')), (COALESCE(project_id, '')), priority DESC, created_at, id) WHERE status IN ('queued', 'leased')`);
+    this._run(`CREATE INDEX IF NOT EXISTS ${escapeSqlIdent(`${this.projectPrefix}_jobs_dependencies`)} ON ${this._qualified('jobs')} (created_at, id) WHERE status = 'queued' AND depends_on <> '[]'::jsonb`);
     this._run(`CREATE INDEX IF NOT EXISTS ${escapeSqlIdent(`${this.projectPrefix}_jobs_priority`)} ON ${this._qualified('jobs')} (priority DESC, created_at, id) WHERE status = 'queued'`);
 
+    this._run(`CREATE INDEX IF NOT EXISTS ${escapeSqlIdent(`${this.projectPrefix}_records_logical_name`)} ON ${this._qualified('records')} ((left(path, length(path) - 5)) COLLATE "C") WHERE right(path, 5) = '.json'`);
+    this._run(`CREATE INDEX IF NOT EXISTS ${escapeSqlIdent(`${this.projectPrefix}_records_path_c`)} ON ${this._qualified('records')} (path COLLATE "C")`);
     this._run(`CREATE INDEX IF NOT EXISTS ${escapeSqlIdent(`${this.projectPrefix}_records_path`)} ON ${this._qualified('records')} (path)`);
     this._run(`CREATE INDEX IF NOT EXISTS ${escapeSqlIdent(`${this.projectPrefix}_records_path_pattern`)} ON ${this._qualified('records')} (path text_pattern_ops)`);
     this._run(`CREATE INDEX IF NOT EXISTS ${escapeSqlIdent(`${this.projectPrefix}_records_repository`)} ON ${this._qualified('records')} (kind, org_id, project_id, entity_id)`);
@@ -1139,6 +1160,17 @@ class PostgresStore {
     const normalized = dirRel.endsWith('/') ? dirRel.slice(0, -1) : dirRel;
     const prefix = `${normalized}/`;
     const limitClause = Number.isInteger(limit) && limit > 0 ? ` LIMIT ${Math.min(limit, MAX_BULK_RECORD_READS)}` : '';
+    if (!includeDirs) {
+      const key = `(left(path, length(path) - 5)) COLLATE "C"`;
+      const upper = `${normalized}0`; // '/' + 1: exact literal prefix range.
+      return `SELECT substring(${key} from ${[...prefix].length + 1}) AS name
+        FROM ${this._qualified('records')}
+        WHERE right(path, 5) = '.json'
+          AND ${key} >= ${escapeSqlLiteral(prefix)} AND ${key} < ${escapeSqlLiteral(upper)}
+          AND position('/' in substring(${key} from ${[...prefix].length + 1})) = 0
+          ${cursor ? `AND ${key} > ${escapeSqlLiteral(prefix + cursor)}` : ''}
+        ORDER BY ${key} ${limitClause}`;
+    }
     const restExpr = `substring(path from ${[...prefix].length + 1})`;
     const nameExpr = includeDirs
       ? `CASE WHEN position('/' in ${restExpr}) > 0 THEN split_part(${restExpr}, '/', 1)
@@ -1150,7 +1182,7 @@ class PostgresStore {
     return `
       SELECT DISTINCT (${nameExpr}) COLLATE "C" AS name
       FROM ${this._qualified('records')}
-      WHERE starts_with(path, ${escapeSqlLiteral(prefix)})
+      WHERE path COLLATE "C" >= ${escapeSqlLiteral(prefix)} AND path COLLATE "C" < ${escapeSqlLiteral(`${normalized}0`)}
         ${cursorClause}
         AND (${nameExpr}) IS NOT NULL
       ORDER BY name
@@ -1489,8 +1521,14 @@ class PostgresStore {
     const safeProjectBurst = Math.min(1_000, Math.max(1, Math.trunc(projectBurst)));
     const attemptAssignment = safeAttempts == null ? 'j.max_attempts' : String(safeAttempts);
     const leaseToken = randomBytes(24).toString('hex');
+    const jobs = this._qualified('jobs');
+    const ready = `(j.status = 'queued' AND j.available_at <= NOW()) OR (j.status = 'leased' AND j.leased_until < NOW() AND j.attempts < j.max_attempts)`;
+    const dependenciesReady = `(j.depends_on = '[]'::jsonb OR NOT EXISTS (
+      SELECT 1 FROM jsonb_array_elements_text(COALESCE(j.depends_on, '[]'::jsonb)) AS dependency(reference)
+      LEFT JOIN ${jobs} AS dependency_job ON dependency_job.id = dependency.reference OR dependency_job.dedupe_key = dependency.reference
+      WHERE dependency_job.id IS NULL OR dependency_job.status <> 'completed'))`;
     return this._runJsonCommandAsync(`
-      WITH expired AS (
+      WITH RECURSIVE expired AS (
         SELECT id
         FROM ${this._qualified('jobs')}
         WHERE status = 'leased' AND leased_until < NOW() AND attempts >= max_attempts
@@ -1504,48 +1542,45 @@ class PostgresStore {
         FROM expired
         WHERE j.id = expired.id
         RETURNING j.id
-      ), blocked AS (
-        UPDATE ${this._qualified('jobs')} AS j
-        SET status = 'failed', leased_until = NULL, worker_id = NULL, lease_token = NULL,
-            last_error = 'dependency failed', updated_at = NOW()
-        WHERE j.status = 'queued'
+      ), failed_dependencies AS (
+        SELECT j.id FROM ${jobs} AS j
+        WHERE j.status = 'queued' AND j.depends_on <> '[]'::jsonb
           AND EXISTS (
-            SELECT 1
-            FROM jsonb_array_elements_text(COALESCE(j.depends_on, '[]'::jsonb)) AS dependency(reference)
-            LEFT JOIN ${this._qualified('jobs')} AS dependency_job
+            SELECT 1 FROM jsonb_array_elements_text(j.depends_on) AS dependency(reference)
+            LEFT JOIN ${jobs} AS dependency_job
               ON dependency_job.id = dependency.reference OR dependency_job.dedupe_key = dependency.reference
             WHERE dependency_job.id IS NULL OR dependency_job.status IN ('failed', 'cancelled')
           )
-        RETURNING j.id
-      ), ranked AS (
-        SELECT id, row_number() OVER (
-          PARTITION BY org_id, project_id ORDER BY priority DESC, created_at, id
-        ) AS project_rank
-        FROM ${this._qualified('jobs')} AS j
-        WHERE ((status = 'queued' AND available_at <= NOW())
-           OR (status = 'leased' AND leased_until < NOW() AND attempts < max_attempts))
-          AND NOT EXISTS (
-            SELECT 1
-            FROM jsonb_array_elements_text(COALESCE(j.depends_on, '[]'::jsonb)) AS dependency(reference)
-            LEFT JOIN ${this._qualified('jobs')} AS dependency_job
-              ON dependency_job.id = dependency.reference OR dependency_job.dedupe_key = dependency.reference
-            WHERE dependency_job.id IS NULL OR dependency_job.status <> 'completed'
-          )
-      ), scope_count AS (
-        SELECT COUNT(*) AS scopes FROM ranked WHERE project_rank = 1
+        ORDER BY j.created_at, j.id FOR UPDATE OF j SKIP LOCKED LIMIT 1000
+      ), blocked AS (
+        UPDATE ${jobs} AS j SET status = 'failed', leased_until = NULL, worker_id = NULL, lease_token = NULL,
+          last_error = 'dependency failed', updated_at = NOW()
+        FROM failed_dependencies f WHERE j.id = f.id RETURNING j.id
+      ), scopes(org, project) AS (
+        (SELECT COALESCE(org_id, ''), COALESCE(project_id, '') FROM ${jobs}
+          WHERE status IN ('queued', 'leased') ORDER BY COALESCE(org_id, ''), COALESCE(project_id, '') LIMIT 1)
+        UNION ALL
+        SELECT next.org, next.project FROM scopes s CROSS JOIN LATERAL (
+          SELECT COALESCE(org_id, '') AS org, COALESCE(project_id, '') AS project FROM ${jobs}
+          WHERE status IN ('queued', 'leased') AND (COALESCE(org_id, ''), COALESCE(project_id, '')) > (s.org, s.project)
+          ORDER BY COALESCE(org_id, ''), COALESCE(project_id, '') LIMIT 1
+        ) next
+      ), ready_scopes AS MATERIALIZED (
+        SELECT s.* FROM scopes s WHERE EXISTS (
+          SELECT 1 FROM ${jobs} j WHERE j.status IN ('queued', 'leased')
+            AND COALESCE(j.org_id, '') = s.org AND COALESCE(j.project_id, '') = s.project
+            AND (${ready}) AND ${dependenciesReady}
+        )
       ), candidates AS (
-        SELECT j.id
-        FROM ${this._qualified('jobs')} j
-        JOIN ranked r ON r.id = j.id
-        CROSS JOIN scope_count s
-        WHERE (r.project_rank <= ${safeProjectBurst} OR s.scopes <= 1)
-          -- Recheck the lock target itself. A concurrent claimant may have
-          -- committed since ranked took its statement snapshot.
-          AND ((j.status = 'queued' AND j.available_at <= NOW())
-            OR (j.status = 'leased' AND j.leased_until < NOW() AND j.attempts < j.max_attempts))
-        ORDER BY j.priority DESC, j.created_at, j.id
-        FOR UPDATE OF j SKIP LOCKED
-        LIMIT ${safeLimit}
+        SELECT picked.id FROM ready_scopes s CROSS JOIN LATERAL (
+          SELECT j.id, j.priority, j.created_at FROM ${jobs} j
+          WHERE j.status IN ('queued', 'leased')
+            AND COALESCE(j.org_id, '') = s.org AND COALESCE(j.project_id, '') = s.project
+            AND (${ready}) AND ${dependenciesReady}
+          ORDER BY j.priority DESC, j.created_at, j.id
+          FOR UPDATE OF j SKIP LOCKED
+          LIMIT (CASE WHEN (SELECT COUNT(*) FROM ready_scopes) <= 1 THEN ${safeLimit} ELSE ${Math.min(safeLimit, safeProjectBurst)} END)
+        ) picked ORDER BY picked.priority DESC, picked.created_at, picked.id LIMIT ${safeLimit}
       )
       , updated AS (
         UPDATE ${this._qualified('jobs')} j
@@ -1654,9 +1689,14 @@ class PostgresStore {
   async putArtifactAsync(bytes) {
     const buffer = Buffer.isBuffer(bytes) ? bytes : Buffer.from(String(bytes), 'utf8');
     const hash = createHash('sha256').update(buffer).digest('hex');
-    await this._runAsync(`INSERT INTO ${this._qualified('artifacts')} (hash, bytes)
-      VALUES (${escapeSqlLiteral(hash)}, ${escapeSqlLiteral(buffer)})
-      ON CONFLICT (hash) DO UPDATE SET bytes = EXCLUDED.bytes`);
+    try {
+      await this._queryAsync(`INSERT INTO ${this._qualified('artifacts')} (hash, bytes)
+        VALUES ($1, $2) ON CONFLICT (hash) DO UPDATE SET bytes = EXCLUDED.bytes`, [hash, buffer]);
+    } catch (error) {
+      if (this._asyncTransaction.getStore() || !['ECONNREFUSED', 'ENOTFOUND'].includes(error.code)) throw error;
+      await this._runAsync(`INSERT INTO ${this._qualified('artifacts')} (hash, bytes)
+        VALUES (${escapeSqlLiteral(hash)}, ${escapeSqlLiteral(buffer)}) ON CONFLICT (hash) DO UPDATE SET bytes = EXCLUDED.bytes`);
+    }
     return { hash, rel: `artifacts/${hash.slice(0, 2)}/${hash}` };
   }
 
@@ -1667,9 +1707,14 @@ class PostgresStore {
   }
 
   async getArtifactAsync(hash) {
-    const rows = await this._fetchJsonRowsAsync(`SELECT encode(bytes, 'base64') AS bytes FROM ${this._qualified('artifacts')} WHERE hash = ${escapeSqlLiteral(hash)}`);
-    if (!rows[0]) return null;
-    return Buffer.from(rows[0].bytes, 'base64');
+    try {
+      const { rows } = await this._queryAsync(`SELECT bytes FROM ${this._qualified('artifacts')} WHERE hash = $1`, [hash]);
+      return rows[0]?.bytes ?? null;
+    } catch (error) {
+      if (this._asyncTransaction.getStore() || !['ECONNREFUSED', 'ENOTFOUND'].includes(error.code)) throw error;
+      const rows = await this._fetchJsonRowsAsync(`SELECT encode(bytes, 'base64') AS bytes FROM ${this._qualified('artifacts')} WHERE hash = ${escapeSqlLiteral(hash)}`);
+      return rows[0] ? Buffer.from(rows[0].bytes, 'base64') : null;
+    }
   }
 
   audit(entry) {

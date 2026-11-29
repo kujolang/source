@@ -232,9 +232,9 @@ test('Postgres worker claims bound expired-attempt cleanup', async () => {
   assert.match(query, /FROM "source"\."jobs"[\s\S]*LIMIT 1000/);
   assert.match(query, /UPDATE "source"\."jobs" AS j/);
   assert.match(query, /FOR UPDATE SKIP LOCKED/);
-  assert.match(query, /row_number\(\) OVER/);
-  assert.match(query, /PARTITION BY org_id, project_id/);
-  assert.match(query, /project_rank <= 8/);
+  assert.doesNotMatch(query, /row_number\(\) OVER/, 'claims must not rank the full backlog');
+  assert.match(query, /ready_scopes AS MATERIALIZED/);
+  assert.match(query, /FOR UPDATE OF j SKIP LOCKED[\s\S]*THEN 10 ELSE 8 END/);
 });
 
 test('Postgres workflow records use one bounded bulk read', async () => {

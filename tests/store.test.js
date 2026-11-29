@@ -390,3 +390,19 @@ for (const [name, create] of [['JSON', () => new Store(tmp())], ['SQLite', () =>
     } finally { store.db?.close(); }
   });
 }
+
+
+for (const [name, create] of [['JSON', () => new Store(tmp())], ['SQLite', () => new SqliteStore(tmp())]]) {
+  test(`${name} indexed listing preserves dotted and supplementary Unicode order`, () => {
+    const store = create();
+    const names = ['a', 'a.b', 'a-', 'a_', 'é', '\u{10000}', '\ue000'];
+    try {
+      for (const id of names) store.writeJson(`unicode/items/${id}.json`, { id });
+      store.writeJson('unicode/items/nested/child.json', {});
+      assert.deepEqual(store.listJson('unicode/items'), [...names].sort());
+      let cursor; const actual = [];
+      for (;;) { const page = store.listJson('unicode/items', { cursor, limit: 2 }); if (!page.length) break; actual.push(...page); cursor = page.at(-1); }
+      assert.deepEqual(actual, [...names].sort());
+    } finally { store.db?.close(); }
+  });
+}
