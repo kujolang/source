@@ -7,18 +7,23 @@ export class VerificationDispatcher {
   constructor(source) { this.source = source; }
 
   async dispatch(input) {
-    return this.source._projectMutationAsync(input.orgId, input.projectId, () => this._dispatchLocked(input));
+    if (!this.source.store.getJobAsync || !this.source.store.lockJobLeaseAsync) throw new Error('verification dispatch requires PostgreSQL');
+    const prepared = await this.source.integration.prepareEvaluation(input);
+    return this.source._projectMutationAsync(input.orgId, input.projectId, () => this._dispatchLocked(input, prepared));
   }
 
   // Only call while holding the project mutation transaction. Replacement uses
   // the same transaction for old-job cancellation and new-job admission.
-  async _dispatchLocked(input) {
+  async _dispatchLocked(input, prepared = null) {
     const source = this.source;
     if (!source.store.getJobAsync || !source.store.lockJobLeaseAsync) throw new Error('verification dispatch requires PostgreSQL');
     const { orgId, projectId, repoId, candidateId } = input;
-    const { root, report, repo, planner } = await source.integration.load(input);
+    const loaded = await source.integration.load(input);
+    const { root, report, repo, planner } = loaded;
     if (await planner.git(['rev-parse', `refs/heads/${report.branch}`]) !== report.candidate.baseCommit) throw new Error('target changed; replan before dispatch');
-    const evaluation = await source.integration.evaluate(input, { forReuse: true });
+    const evaluation = prepared
+      ? await source.integration.evaluatePrepared(input, loaded, prepared, { forReuse: true })
+      : await source.integration.evaluateLoaded(input, loaded, { forReuse: true });
     const rel = `${root}/${candidateId}/dispatch.json`;
     const prior = await source.integration.read(rel);
     const definitions = repo.integrationPolicy.checks;

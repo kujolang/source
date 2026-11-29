@@ -1,3 +1,4 @@
+import { readJsonBatch } from './store-batch.js';
 // Source-owned control-plane service; callers at HTTP boundaries must authorize
 // capabilities and supply the authenticated principal, never a body producer ID.
 import { createHash } from 'node:crypto';
@@ -50,24 +51,28 @@ export class IntegrationBroker {
     if (!report?.candidate || !repo?.integrationPolicy || repo.artifacts) throw new Error('configured integration candidate not found');
     const { id, ...body } = report.candidate;
     if (id !== input.candidateId || digest(body) !== id) throw new Error('candidate snapshot integrity mismatch');
-    if (currentPolicy) {
-      if (report.candidate.assemblyContract !== ASSEMBLY_CONTRACT) throw new Error('candidate assembly contract changed; replan and reverify');
-      const retirement = await this.read(`${root}/${id}/retirement.json`);
-      if (retirement) throw new Error(`candidate ${retirement.state}; verification and promotion are disabled`);
-    }
     const policy = await this.source.getPolicyAsync(input.orgId, input.projectId);
-    if (currentPolicy && report.policyHash !== digest({ project: policy, integration: repo.integrationPolicy })) throw new Error('candidate policy changed; replan and reverify');
-    if (currentPolicy) {
-      for (const proposal of report.candidate.proposals) {
-        const change = await this.source.getChangeAsync(input.orgId, input.projectId, proposal.id);
+    const loaded = { root, report, repo, policy };
+    if (currentPolicy) await this.validateCurrent(input, loaded);
+    if (report.branch !== repo.defaultBranch) throw new Error('candidate target changed');
+    const planner = new IntegrationPlanner(repo.barePath, { maxProposals: this.source.maxIntegrationProposals });
+    if (await planner.git(['rev-parse', `refs/source/candidates/${id}`]) !== report.candidate.headCommit || await planner.git(['rev-parse', `${report.candidate.headCommit}^{tree}`]) !== report.candidate.tree) throw new Error('candidate Git identity mismatch');
+    return { ...loaded, planner };
+  }
+
+  async validateCurrent(input, { root, report, repo, policy }) {
+    if (report.candidate.assemblyContract !== ASSEMBLY_CONTRACT) throw new Error('candidate assembly contract changed; replan and reverify');
+    const retirement = await this.read(`${root}/${report.candidate.id}/retirement.json`);
+    if (retirement) throw new Error(`candidate ${retirement.state}; verification and promotion are disabled`);
+    if (report.policyHash !== digest({ project: policy, integration: repo.integrationPolicy })) throw new Error('candidate policy changed; replan and reverify');
+    {
+      const changes = await readJsonBatch(this.source.store, report.candidate.proposals.map((proposal) => `orgs/${input.orgId}/projects/${input.projectId}/changes/${proposal.id}.json`));
+      for (const [index, proposal] of report.candidate.proposals.entries()) {
+        const change = changes[index];
         const revision = change?.repositoryChanges?.find((entry) => entry.repoId === input.repoId);
         if (!revision || revision.headCommit !== proposal.headCommit || revision.baseCommit !== proposal.baseCommit || ['rejected', 'revision_requested'].includes(change.decisionState)) throw new Error('candidate proposal changed or is no longer eligible');
       }
     }
-    if (report.branch !== repo.defaultBranch) throw new Error('candidate target changed');
-    const planner = new IntegrationPlanner(repo.barePath, { maxProposals: this.source.maxIntegrationProposals });
-    if (await planner.git(['rev-parse', `refs/source/candidates/${id}`]) !== report.candidate.headCommit || await planner.git(['rev-parse', `${report.candidate.headCommit}^{tree}`]) !== report.candidate.tree) throw new Error('candidate Git identity mismatch');
-    return { root, report, repo, planner };
   }
 
   async record(input) {
@@ -118,13 +123,30 @@ export class IntegrationBroker {
     });
   }
 
-  async evaluate(input, { forReuse = false } = {}) {
-    const { root, report, repo } = await this.load(input);
+  async evaluate(input, options = {}) {
+    return this.evaluateLoaded(input, await this.load(input), options);
+  }
+
+  // Internal operation-local reuse only; callers must hold their mutation lock
+  // when consuming mutable evidence for a state transition.
+  async receiptSnapshot(input, { root }) {
     const store = this.source.store;
     const rel = `${root}/${input.candidateId}/receipts`;
     const ids = store.listJsonAsync ? await store.listJsonAsync(rel, { limit: 1001 }) : store.listJson(rel, { limit: 1001 });
     if (ids.length > 1000) throw new Error('candidate receipt limit exceeded');
-    const receipts = await Promise.all(ids.map((id) => this.read(`${rel}/${id}.json`)));
+    const receipts = await readJsonBatch(store, ids.map((id) => `${rel}/${id}.json`));
+    const dispatch = await this.read(`${root}/${input.candidateId}/dispatch.json`);
+    return { receipts, dispatch };
+  }
+
+  async evaluateLoaded(input, loaded, options = {}) {
+    const snapshot = await this.receiptSnapshot(input, loaded);
+    await this.verifyArtifacts(snapshot.receipts);
+    return this.evaluateSnapshot(loaded, snapshot, options);
+  }
+
+  async verifyArtifacts(receipts) {
+    const store = this.source.store;
     // Request-local identities only: retain no artifact bytes and never reuse a
     // successful integrity check across evaluations. Historical receipts still
     // participate, even when dispatch selection later excludes them.
@@ -137,7 +159,9 @@ export class IntegrationBroker {
       if (createHash('sha256').update(bytes).digest('hex') !== receipt.artifactRef.hash) throw new Error('verification artifact integrity mismatch');
       verifiedArtifacts.add(receipt.artifactRef.hash);
     }
-    const dispatch = await this.read(`${root}/${input.candidateId}/dispatch.json`);
+  }
+
+  evaluateSnapshot({ report, repo }, { receipts, dispatch }, { forReuse = false } = {}) {
     const currentReceipts = receipts.filter((receipt) => {
       const check = dispatch?.checks.find((entry) => entry.checkId === receipt.checkId);
       return !check || check.action === 'reused' || (receipt.jobRef?.id === check.jobId && receipt.jobRef?.epoch === check.epoch);
@@ -145,14 +169,30 @@ export class IntegrationBroker {
     return evaluateVerification({ candidate: report.candidate, policy: repo.integrationPolicy, receipts: currentReceipts, forReuse });
   }
 
+  async prepareEvaluation(input) {
+    const loaded = await this.load(input);
+    const snapshot = await this.receiptSnapshot(input, loaded);
+    await this.verifyArtifacts(snapshot.receipts);
+    return { identity: digest({ report: loaded.report, repo: loaded.repo, policy: loaded.policy, receipts: snapshot.receipts }) };
+  }
+
+  async evaluatePrepared(input, loaded, prepared, options = {}) {
+    const snapshot = await this.receiptSnapshot(input, loaded);
+    if (digest({ report: loaded.report, repo: loaded.repo, policy: loaded.policy, receipts: snapshot.receipts }) !== prepared.identity) throw new Error('verification inputs changed during evaluation; retry');
+    // Re-evaluate expiry at commit time; only content-addressed byte validation
+    // is reused across this operation's short critical section.
+    return this.evaluateSnapshot(loaded, snapshot, options);
+  }
+
   async status(input) {
-    const { root, report } = await this.load(input, { currentPolicy: false });
+    const loaded = await this.load(input, { currentPolicy: false });
+    const { root, report } = loaded;
     const acceptance = await this.read(`${root}/${input.candidateId}/acceptance.json`);
     const intent = await this.read(`${root}/${input.candidateId}/intent.json`);
     const outcome = await this.read(`${root}/${input.candidateId}/outcome.json`);
     const retirement = await this.read(`${root}/${input.candidateId}/retirement.json`);
     let evaluation;
-    try { evaluation = await this.evaluate(input); }
+    try { await this.validateCurrent(input, loaded); evaluation = await this.evaluateLoaded(input, loaded); }
     catch (error) { evaluation = { ok: false, reason: error.message }; }
     const accepted = acceptance && evaluation.ok && digest(acceptance.receipts) === digest(evaluation.checks.map((check) => check.receiptId));
     return { candidate: report.candidate, state: outcome?.state === 'landed' ? 'landed' : retirement?.state || (accepted ? 'accepted' : evaluation.ok ? 'verified' : 'proposed'), evaluation, acceptance, intent, outcome, retirement, reconciliationRequired: Boolean(intent && !outcome && !retirement) };
@@ -160,8 +200,9 @@ export class IntegrationBroker {
 
   async split(input) {
     return this.source._projectMutationAsync(input.orgId, input.projectId, async () => {
-      const { root, report, repo, planner } = await this.load(input);
-      const evaluation = await this.evaluate(input);
+      const loaded = await this.load(input);
+      const { root, report, repo, planner } = loaded;
+      const evaluation = await this.evaluateLoaded(input, loaded);
       if (!evaluation.checks.some((check) => check.reason === 'latest execution fail')) throw new Error('batch splitting requires a recorded failed verification');
       if (await planner.git(['rev-parse', `refs/heads/${report.branch}`]) !== report.candidate.baseCommit) throw new Error('target changed; replan before splitting');
       const policy = await this.source.getPolicyAsync(input.orgId, input.projectId);
@@ -181,9 +222,12 @@ export class IntegrationBroker {
 
   async accept(input) {
     await this.human(input.orgId, input.principalId);
+    const prepared = await this.prepareEvaluation(input);
     return this.source._projectMutationAsync(input.orgId, input.projectId, async () => {
-      const { root, report } = await this.load(input);
-      const evaluation = await this.evaluate(input);
+      await this.human(input.orgId, input.principalId);
+      const loaded = await this.load(input);
+      const { root, report } = loaded;
+      const evaluation = await this.evaluatePrepared(input, loaded, prepared);
       if (!evaluation.ok) throw new Error('candidate verification requirements not satisfied');
       const acceptance = { candidateId: input.candidateId, headCommit: report.candidate.headCommit, policyHash: report.policyHash, principalId: input.principalId, receipts: evaluation.checks.map((check) => check.receiptId), acceptedAt: Date.now() };
       const existing = await this.read(`${root}/${input.candidateId}/acceptance.json`);
@@ -200,7 +244,8 @@ export class IntegrationBroker {
     // Commit the intent before touching Git. The second transaction may roll back
     // after Git commits; the atomic landed ref remains the reconciliation record.
     const prepared = await this.source._projectMutationAsync(orgId, projectId, async () => {
-      const { root, report, planner } = await this.load(input, { currentPolicy: false });
+      const loaded = await this.load(input, { currentPolicy: false });
+      const { root, report, planner } = loaded;
       const landedRef = `refs/source/landed/${candidateId}`;
       let landed = '';
       try { landed = await planner.git(['rev-parse', '--verify', landedRef]); } catch { /* not landed */ }
@@ -211,9 +256,9 @@ export class IntegrationBroker {
         await this.source._asyncAudit({ event: 'integration.recover', orgId, projectId, repoId: input.repoId, ...outcome });
         return outcome;
       }
-      await this.load(input);
+      await this.validateCurrent(input, loaded);
       const acceptance = await this.read(`${root}/${candidateId}/acceptance.json`);
-      const evaluation = await this.evaluate(input);
+      const evaluation = await this.evaluateLoaded(input, loaded);
       if (!acceptance || !evaluation.ok || acceptance.policyHash !== report.policyHash || digest(acceptance.receipts) !== digest(evaluation.checks.map((check) => check.receiptId))) throw new Error('current exact-candidate evidence and acceptance required');
       const intent = { state: 'promoting', candidateId, expected: report.candidate.baseCommit, headCommit: report.candidate.headCommit, branch: report.branch, acceptanceHash: digest(acceptance) };
       await this.source._asyncWrite(`${root}/${candidateId}/intent.json`, intent);
@@ -223,9 +268,10 @@ export class IntegrationBroker {
     if (prepared.state === 'landed') return prepared;
     return this.source._projectMutationAsync(orgId, projectId, async () => {
       await this.human(orgId, input.principalId);
-      const { root, report, planner } = await this.load(input);
+      const loaded = await this.load(input);
+      const { root, report, planner } = loaded;
       const acceptance = await this.read(`${root}/${candidateId}/acceptance.json`);
-      const evaluation = await this.evaluate(input);
+      const evaluation = await this.evaluateLoaded(input, loaded);
       if (!acceptance || digest(acceptance) !== prepared.acceptanceHash || !evaluation.ok || digest(acceptance.receipts) !== digest(evaluation.checks.map((check) => check.receiptId))) throw new Error('promotion authorization changed');
       const landedRef = `refs/source/landed/${candidateId}`;
       try {

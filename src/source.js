@@ -1,3 +1,4 @@
+import { readJsonBatch } from './store-batch.js';
 // Source — application service layer.
 //
 // Wires the store, git, domain, policy, and capability layers into the
@@ -807,11 +808,7 @@ export class Source {
     const ids = typeof this.store.listJsonAsync === 'function'
       ? await this.store.listJsonAsync(rel, { cursor, limit })
       : this.store.listJson(rel, { cursor, limit });
-    if (typeof this.store.readJsonManyAsync === 'function') {
-      const rows = await this.store.readJsonManyAsync(ids.map((id) => `${rel}/${id}.json`));
-      return rows.map((row) => row.json).filter(Boolean);
-    }
-    return Promise.all(ids.map((id) => this.getWorkAsync(orgId, projectId, id))).then((items) => items.filter(Boolean));
+    return (await readJsonBatch(this.store, ids.map((id) => `${rel}/${id}.json`))).filter(Boolean);
   }
 
   _saveWork(orgId, projectId, work) {
@@ -978,25 +975,33 @@ export class Source {
   async planIntegrationAsync({ orgId, projectId, repoId, changeIds }) {
     if (![orgId, projectId, repoId].every((id) => /^[A-Za-z0-9_-]+$/.test(id))) throw new Error('invalid integration scope');
     if (!Array.isArray(changeIds) || !changeIds.length || changeIds.length > this.maxIntegrationProposals || new Set(changeIds).size !== changeIds.length || !changeIds.every((id) => /^[A-Za-z0-9_-]+$/.test(id))) throw new Error(`expected 1-${this.maxIntegrationProposals} distinct change IDs`);
-    return this._projectMutationAsync(orgId, projectId, async () => {
+    const readSnapshot = async () => {
       const repo = await this.getRepositoryAsync(orgId, projectId, repoId);
       if (!repo) throw new Error('integration repository not found');
       if (repo.artifacts) throw new Error('Artifacts candidate assembly requires remote reconciliation; not enabled');
       const policy = await this.getPolicyAsync(orgId, projectId);
-      const proposals = [];
-      for (const id of changeIds) {
-        const change = await this.getChangeAsync(orgId, projectId, id);
-        if (!change) throw new Error(`change not found: ${id}`);
+      const changes = await readJsonBatch(this.store, changeIds.map((id) => `${this._projectRel(orgId, projectId)}/changes/${id}.json`));
+      const proposals = changes.map((change, index) => {
+        if (!change) throw new Error(`change not found: ${changeIds[index]}`);
         if (change.repositoryChanges.length !== 1 || change.repositoryChanges[0].repoId !== repoId) throw new Error('integration currently requires single-repository changes in the selected repository');
-        proposals.push({ id, ...change.repositoryChanges[0], decisionState: change.decisionState });
-      }
+        return { id: changeIds[index], ...change.repositoryChanges[0], decisionState: change.decisionState };
+      });
       const planner = new IntegrationPlanner(repo.barePath, { maxProposals: this.maxIntegrationProposals });
       const baseCommit = await planner.git(['rev-parse', `refs/heads/${repo.defaultBranch}`]);
-      const report = await planner.assemble({ baseCommit, proposals, context: { orgId, projectId, repoId, branch: repo.defaultBranch, policyHash: digest({ project: policy, integration: repo.integrationPolicy || null }) }, ...{
-        exclusivePaths: policy.integration?.exclusivePaths ?? ['migrations/', 'generated/'],
-        dependencyGroups: policy.integration?.dependencyGroups ?? [],
-      } });
-      const snapshot = { ...report, orgId, projectId, repoId, branch: repo.defaultBranch, policyHash: digest({ project: policy, integration: repo.integrationPolicy || null }) };
+      return { repo, policy, proposals, baseCommit };
+    };
+    const initial = await this._projectMutationAsync(orgId, projectId, readSnapshot);
+    const { repo, policy, proposals, baseCommit } = initial;
+    const policyHash = digest({ project: policy, integration: repo.integrationPolicy || null });
+    const planner = new IntegrationPlanner(repo.barePath, { maxProposals: this.maxIntegrationProposals });
+    const report = await planner.assemble({ baseCommit, proposals,
+      context: { orgId, projectId, repoId, branch: repo.defaultBranch, policyHash },
+      exclusivePaths: policy.integration?.exclusivePaths ?? ['migrations/', 'generated/'],
+      dependencyGroups: policy.integration?.dependencyGroups ?? [],
+    });
+    return this._projectMutationAsync(orgId, projectId, async () => {
+      if (digest(await readSnapshot()) !== digest(initial)) throw new Error('integration inputs changed during assembly; replan');
+      const snapshot = { ...report, orgId, projectId, repoId, branch: repo.defaultBranch, policyHash };
       if (report.candidate) await this._asyncWrite(`${this._projectRel(orgId, projectId)}/integration/${repoId}/${report.candidate.id}.json`, snapshot);
       await this._asyncAudit({ event: 'integration.plan', orgId, projectId, repoId, candidateId: report.candidate?.id || null, accepted: report.candidate?.proposals.map((p) => p.id) || [], rejected: report.rejected, conflicts: report.conflicts });
       return snapshot;
