@@ -112,7 +112,7 @@ test('Postgres async lifecycle and HTTP burst remain correct under a configurabl
       jobs: [
         { kind: 'agent.batch.bulk', payload: { index: 1 }, orgId: org.id, projectId: project.id, dedupeKey: 'batch-event-1' },
         { kind: 'agent.batch.bulk', payload: { index: 2 }, orgId: org.id, projectId: project.id, dedupeKey: 'batch-event-2' },
-        { kind: 'agent.batch.bulk', payload: { index: 3 }, orgId: org.id, projectId: project.id, dedupeKey: 'batch-event-1' },
+        { kind: 'agent.batch.bulk', payload: { index: 1 }, orgId: org.id, projectId: project.id, dedupeKey: 'batch-event-1' },
       ],
       maxQueueDepth: 100,
     });

@@ -11,7 +11,7 @@
 
 import { createHash, randomBytes } from 'node:crypto';
 import { execFile, execFileSync } from 'node:child_process';
-import { promisify } from 'node:util';
+import { promisify, isDeepStrictEqual } from 'node:util';
 import { AsyncLocalStorage } from 'node:async_hooks';
 import pg from 'pg';
 import { Semaphore } from './concurrency.js';
@@ -42,6 +42,25 @@ function nowIso() {
 
 function toJson(value) {
   return escapeSqlLiteral(JSON.stringify(value));
+}
+
+const replayColumns = `id, dedupe_key AS key, kind, payload, org_id AS "orgId", project_id AS "projectId", work_id AS "workId", max_attempts AS "maxAttempts", available_at AS "availableAt", depends_on AS "dependsOn", priority, attempts`;
+
+function normalizeDedupeKey(value) {
+  if (value == null) return null;
+  if (typeof value !== 'string' || !value || value.length > 240) throw new Error('job dedupe key must be a string of 1-240 characters');
+  return value;
+}
+
+function replayJob(row, job) {
+  const identity = value => ({ kind: value.kind, payload: JSON.parse(JSON.stringify(value.payload ?? {})), orgId: value.orgId || null, projectId: value.projectId || null, workId: value.workId || null, maxAttempts: value.maxAttempts, dependsOn: [...(value.dependsOn || [])].sort(), priority: value.priority });
+  if (!isDeepStrictEqual(identity(row), identity(job))) {
+    const error = new Error('job idempotency key conflicts with an existing job');
+    error.code = 'JOB_KEY_CONFLICT';
+    throw error;
+  }
+  const { key, ...stored } = row;
+  return { ...stored, availableAt: new Date(stored.availableAt).toISOString(), dedupeKey: key, status: 'deduplicated' };
 }
 
 function normalizeQueueDepth(value) {
@@ -1337,8 +1356,14 @@ class PostgresStore {
     const id = await this.nextIdAsync('job', 'J');
     const at = new Date(availableAt).toISOString();
     const safeDepth = normalizeQueueDepth(maxQueueDepth);
-    const safeDedupeKey = dedupeKey == null ? null : String(dedupeKey).slice(0, 240);
+    const safeDedupeKey = normalizeDedupeKey(dedupeKey);
     const safeDependsOn = normalizeJobDependencies(dependsOn);
+    const requestedJob = { kind, payload, orgId, projectId, workId, maxAttempts: safeAttempts, dependsOn: safeDependsOn, priority: safePriority };
+    const replay = async () => {
+      const rows = await this._fetchJsonRowsAsync(`SELECT ${replayColumns} FROM ${this._qualified('jobs')} WHERE dedupe_key = ${escapeSqlLiteral(safeDedupeKey)} LIMIT 1`);
+      if (!rows.length) throw new Error('deduplicated job is unavailable');
+      return replayJob(rows[0], requestedJob);
+    };
     const validateDependencies = async () => {
       if (!safeDependsOn.length) return;
       const rows = await this._fetchJsonRowsAsync(`SELECT id, dedupe_key AS key FROM ${this._qualified('jobs')}
@@ -1380,12 +1405,12 @@ class PostgresStore {
       });
     }
     if (typeof inserted === 'string' && inserted.startsWith('dedupe:')) {
-      return { id: inserted.slice('dedupe:'.length), kind, payload, orgId, projectId, workId, status: 'deduplicated', attempts: 0, maxAttempts: safeAttempts, availableAt: at, dedupeKey: safeDedupeKey, dependsOn: safeDependsOn, priority: safePriority };
+      return replay();
     }
     if (!inserted && safeDedupeKey) {
       const existing = await this._runAsync(`SELECT id FROM ${this._qualified('jobs')} WHERE dedupe_key = ${escapeSqlLiteral(safeDedupeKey)} LIMIT 1`);
       if (existing) {
-        return { id: existing, kind, payload, orgId, projectId, workId, status: 'deduplicated', attempts: 0, maxAttempts: safeAttempts, availableAt: at, dedupeKey: safeDedupeKey, dependsOn: safeDependsOn, priority: safePriority };
+        return replay();
       }
     }
     if (safeDepth != null && orgId && projectId && !inserted) {
@@ -1401,7 +1426,7 @@ class PostgresStore {
     const normalized = jobs.map((job) => {
       if (!job || typeof job.kind !== 'string' || !job.kind) throw new Error('job kind is required');
       const availableAt = new Date(job.availableAt || Date.now()).toISOString();
-      const dedupeKey = job.dedupeKey == null ? null : String(job.dedupeKey).slice(0, 240);
+      const dedupeKey = normalizeDedupeKey(job.dedupeKey);
       return {
         ...job,
         payload: job.payload ?? {},
@@ -1412,6 +1437,12 @@ class PostgresStore {
         maxAttempts: Math.min(100, Math.max(1, Math.trunc(job.maxAttempts ?? 5))),
       };
     });
+    const requestedByKey = new Map();
+    for (const job of normalized) {
+      if (!job.dedupeKey) continue;
+      if (requestedByKey.has(job.dedupeKey)) replayJob(requestedByKey.get(job.dedupeKey), job);
+      else requestedByKey.set(job.dedupeKey, { ...job, key: job.dedupeKey });
+    }
     const scopes = new Set(normalized.map((job) => `${job.orgId || ''}\u0000${job.projectId || ''}`));
     if (scopes.size > 1) throw new Error('job batch must use one organization and project scope');
     const orgId = normalized[0].orgId || null;
@@ -1425,8 +1456,9 @@ class PostgresStore {
       }
       const dedupeKeys = normalized.map((job) => job.dedupeKey).filter(Boolean);
       const existing = dedupeKeys.length
-        ? await this._fetchJsonRowsAsync(`SELECT dedupe_key AS key, id FROM ${this._qualified('jobs')} WHERE dedupe_key IN (${dedupeKeys.map(escapeSqlLiteral).join(',')})`)
+        ? await this._fetchJsonRowsAsync(`SELECT ${replayColumns} FROM ${this._qualified('jobs')} WHERE dedupe_key IN (${dedupeKeys.map(escapeSqlLiteral).join(',')})`)
         : [];
+      for (const row of existing) replayJob(row, requestedByKey.get(row.key));
       const existingKeys = new Set(existing.map((row) => row.key));
       const dependencyKeys = [...new Set(normalized.flatMap((job) => job.dependsOn))];
       const externalDependencies = dependencyKeys.filter((dependency) => !batchDedupeKeys.has(dependency));
@@ -1460,14 +1492,17 @@ class PostgresStore {
       ) SELECT COALESCE(json_agg(row_to_json(inserted)), '[]'::json)::text AS rows FROM inserted`);
       await this._notifyJobsAsync();
       const insertedIds = new Set(inserted.map((row) => row.id));
-      const insertedByKey = new Map(inserted.filter((row) => row.key).map((row) => [row.key, row.id]));
       const resolved = dedupeKeys.length
-        ? await this._fetchJsonRowsAsync(`SELECT dedupe_key AS key, id FROM ${this._qualified('jobs')} WHERE dedupe_key IN (${dedupeKeys.map(escapeSqlLiteral).join(',')})`)
+        ? await this._fetchJsonRowsAsync(`SELECT ${replayColumns} FROM ${this._qualified('jobs')} WHERE dedupe_key IN (${dedupeKeys.map(escapeSqlLiteral).join(',')})`)
         : [];
-      const resolvedByKey = new Map(resolved.map((row) => [row.key, row.id]));
+      const resolvedByKey = new Map(resolved.map((row) => [row.key, row]));
       return normalized.map((job, index) => {
-        const id = insertedIds.has(ids[index]) ? ids[index] : resolvedByKey.get(job.dedupeKey) || existing.find((row) => row.key === job.dedupeKey)?.id || insertedByKey.get(job.dedupeKey);
-        return { id, kind: job.kind, payload: job.payload, orgId: job.orgId || null, projectId: job.projectId || null, workId: job.workId || null, status: insertedIds.has(ids[index]) ? 'queued' : 'deduplicated', attempts: 0, maxAttempts: job.maxAttempts, availableAt: job.availableAt, dedupeKey: job.dedupeKey, dependsOn: job.dependsOn, priority: job.priority };
+        if (!insertedIds.has(ids[index])) {
+          const stored = resolvedByKey.get(job.dedupeKey);
+          if (!stored) throw new Error('deduplicated job is unavailable');
+          return replayJob(stored, job);
+        }
+        return { id: ids[index], kind: job.kind, payload: job.payload, orgId: job.orgId || null, projectId: job.projectId || null, workId: job.workId || null, status: 'queued', attempts: 0, maxAttempts: job.maxAttempts, availableAt: job.availableAt, dedupeKey: job.dedupeKey, dependsOn: job.dependsOn, priority: job.priority };
       });
     });
   }

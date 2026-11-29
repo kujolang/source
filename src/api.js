@@ -242,7 +242,8 @@ function requestIdempotencyKey(req, orgId, projectId, index = '') {
 
 // External keys cannot reserve internal workflow keys or another tenant's keys.
 function jobDedupeKey(key, orgId, projectId, workId) {
-  if (!key) return null;
+  if (key == null) return null;
+  if (typeof key !== 'string' || !key) throw new Error('job dedupeKey must be a nonempty string');
   return `client:${createHash('sha256').update(JSON.stringify([orgId, projectId, workId || null, String(key)])).digest('hex')}`;
 }
 
@@ -1583,7 +1584,7 @@ export function createServer(src, { port = 8790, tls, host, trustProxy = false, 
         if (!res.writableEnded) res.destroy(e);
         return;
       }
-      if (e?.code === 'SUBMISSION_KEY_CONFLICT') return json(res, 409, { error: e.message });
+      if (e?.code === 'SUBMISSION_KEY_CONFLICT' || e?.code === 'JOB_KEY_CONFLICT') return json(res, 409, { error: e.message });
       if (e?.code === 'SUBMISSION_STORE_UNSUPPORTED') return json(res, 501, { error: e.message });
       if (e?.code === 'DB_ADMISSION_EXHAUSTED') {
         res.setHeader('Retry-After', '1');
