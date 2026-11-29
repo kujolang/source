@@ -1,0 +1,38 @@
+{
+  "evaluate": {
+    "bulkReadSizes": [
+      1,
+      16
+    ],
+    "jsonReads": 5,
+    "receiptReads": 0,
+    "proposalReads": 0,
+    "gitSubprocesses": 2
+  },
+  "status": {
+    "bulkReadSizes": [
+      1,
+      16
+    ],
+    "jsonReads": 9,
+    "receiptReads": 0,
+    "proposalReads": 0,
+    "gitSubprocesses": 2
+  },
+  "accept": {
+    "bulkReadSizes": [
+      1,
+      16,
+      1,
+      16
+    ],
+    "jsonReads": 15,
+    "receiptReads": 0,
+    "proposalReads": 0,
+    "gitSubprocesses": 4
+  },
+  "lock": {
+    "sameProjectMutationBlockedDuringAssembly": false,
+    "otherProjectProceeds": true
+  }
+}
