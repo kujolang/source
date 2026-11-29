@@ -76,6 +76,13 @@ option or `SOURCE_CREDENTIAL`) and sends it as Basic auth on the push. A
 contributor needs a git credential but still does not need to understand Source
 concepts — the low-friction onboarding ramp is preserved.
 
+When `source submit` or `source sync` supplies an explicit Source credential,
+its Git subprocess disables credential helpers and interactive prompts for that
+operation. A rejected capability fails without opening a keychain prompt or
+falling back to unrelated credentials. This does not modify Git configuration;
+ordinary Git commands and Source operations without an explicit credential keep
+their existing helper behavior.
+
 ## Protection and transport limits
 
 Source rejects client writes to its internal ref namespace. For repositories

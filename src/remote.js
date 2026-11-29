@@ -53,6 +53,8 @@ export function authenticatedGit(credential, url, cwd, { retry = new ClientRetry
   const flags = ['-c', 'http.followRedirects=false'];
   const env = {};
   if (cred) {
+    flags.push('-c', 'credential.helper=', '-c', 'core.askPass=');
+    Object.assign(env, { GIT_TERMINAL_PROMPT: '0', GIT_ASKPASS: '', SSH_ASKPASS: '' });
     // Keep the credential out of process arguments and Git's command errors.
     flags.push(`--config-env=http.${url}.extraHeader=SOURCE_GIT_AUTHORIZATION`);
     env.SOURCE_GIT_AUTHORIZATION = `Authorization: Basic ${Buffer.from(`source:${cred}`).toString('base64')}`;
