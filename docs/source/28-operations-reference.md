@@ -22,7 +22,11 @@ responses are streamed with HTTP backpressure so
 large clones, fetches, and known-length pushes do not require a full
 packfile-sized buffer per request. Override these through
 `startServer`/`createServer` options for a
-deployment sized to its CPU, memory, and Git workload. For exposed, multi-process deployments, use Postgres with writer fencing.
+deployment sized to its CPU, memory, and Git workload. Body/response byte limits,
+job payload/queue/fanout limits, connection count and Git timeout must be positive
+safe integers. Invalid settings fail at server creation rather than disabling a
+limit. Artifact, secret-lease and direct PostgreSQL queue-depth bounds reject
+nonfinite values. The direct queue API still accepts null for an uncapped quota. For exposed, multi-process deployments, use Postgres with writer fencing.
 JSON and SQLite are local backends. Postgres uses a bounded pool (32 connections by
 default), a bounded database admission queue (eight waiters per connection by
 default), a 10-second connection timeout, a 30-second idle timeout, and a

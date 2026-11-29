@@ -44,6 +44,12 @@ function toJson(value) {
   return escapeSqlLiteral(JSON.stringify(value));
 }
 
+function normalizeQueueDepth(value) {
+  if (value == null) return null;
+  if (!Number.isFinite(Number(value))) throw new Error('maxQueueDepth must be finite');
+  return Math.min(10_000_000, Math.max(1, Math.trunc(value)));
+}
+
 function normalizeJobPriority(value = 0) {
   if (!Number.isSafeInteger(value) || value < -100 || value > 100) throw new Error('job priority must be an integer from -100 to 100');
   return value;
@@ -1330,7 +1336,7 @@ class PostgresStore {
     const safeAttempts = Math.min(100, Math.max(1, Math.trunc(maxAttempts)));
     const id = await this.nextIdAsync('job', 'J');
     const at = new Date(availableAt).toISOString();
-    const safeDepth = maxQueueDepth == null ? null : Math.min(10_000_000, Math.max(1, Math.trunc(maxQueueDepth)));
+    const safeDepth = normalizeQueueDepth(maxQueueDepth);
     const safeDedupeKey = dedupeKey == null ? null : String(dedupeKey).slice(0, 240);
     const safeDependsOn = normalizeJobDependencies(dependsOn);
     const validateDependencies = async () => {
@@ -1412,7 +1418,7 @@ class PostgresStore {
     const projectId = normalized[0].projectId || null;
     const batchDedupeKeys = new Set(normalized.map((job) => job.dedupeKey).filter(Boolean));
     assertDependencyAcyclic(normalized.filter((job) => job.dedupeKey));
-    const safeDepth = maxQueueDepth == null ? null : Math.min(10_000_000, Math.max(1, Math.trunc(maxQueueDepth)));
+    const safeDepth = normalizeQueueDepth(maxQueueDepth);
     return this.transactionAsync(async () => {
       if (safeDepth != null && orgId && projectId) {
         await this._runAsync(`SELECT id FROM ${this._qualified('projects')} WHERE id = ${escapeSqlLiteral(projectId)} FOR UPDATE`);

@@ -1,3 +1,4 @@
+import { assertJsonBudget } from './json-budget.js';
 import { readJsonBatch } from './store-batch.js';
 // Source — application service layer.
 //
@@ -56,6 +57,7 @@ export class Source {
     this.dataRoot = dataRoot;
     this.artifacts = artifacts;
     this.gitRoot = gitRoot;
+    if (!Number.isFinite(Number(maxArtifactBytes))) throw new Error('maxArtifactBytes must be finite');
     this.maxArtifactBytes = Math.min(512 * 1024 * 1024, Math.max(1, Math.trunc(maxArtifactBytes)));
     this.store = store ?? new Store(dataRoot);
     this.capabilities = new CapabilityService(this.store);
@@ -240,11 +242,7 @@ export class Source {
     const ids = typeof this.store.listJsonAsync === 'function'
       ? await this.store.listJsonAsync(rel, { limit })
       : this.store.listJson(rel, { limit });
-    if (typeof this.store.readJsonManyAsync === 'function') {
-      const rows = await this.store.readJsonManyAsync(ids.map((id) => this._orgMemberRel(orgId, id)));
-      return rows.map((row) => row.json).filter(Boolean);
-    }
-    return Promise.all(ids.map((id) => this.getOrgMembershipAsync(orgId, id))).then((items) => items.filter(Boolean));
+    return (await readJsonBatch(this.store, ids.map((id) => this._orgMemberRel(orgId, id)))).filter(Boolean);
   }
 
   listOrgs({ cursor, limit } = {}) {
@@ -256,11 +254,7 @@ export class Source {
     const ids = typeof this.store.listJsonAsync === 'function'
       ? await this.store.listJsonAsync('orgs', { cursor, limit, includeDirs: true })
       : this.store.listJson('orgs', { cursor, limit, includeDirs: true });
-    if (typeof this.store.readJsonManyAsync === 'function') {
-      const rows = await this.store.readJsonManyAsync(ids.map((id) => `orgs/${id}.json`));
-      return rows.map((row) => row.json).filter(Boolean);
-    }
-    return Promise.all(ids.map((id) => this.getOrgAsync(id))).then((items) => items.filter(Boolean));
+    return (await readJsonBatch(this.store, ids.map((id) => `orgs/${id}/org.json`))).filter(Boolean);
   }
 
   createProject({ orgId, slug, name, description = '', visibility = 'private' }) {
@@ -324,11 +318,7 @@ export class Source {
     const ids = typeof this.store.listJsonAsync === 'function'
       ? await this.store.listJsonAsync(rel, { cursor, limit, includeDirs: true })
       : this.store.listJson(rel, { cursor, limit, includeDirs: true });
-    if (typeof this.store.readJsonManyAsync === 'function') {
-      const rows = await this.store.readJsonManyAsync(ids.map((id) => `${rel}/${id}.json`));
-      return rows.map((row) => row.json).filter(Boolean);
-    }
-    return (await Promise.all(ids.map((id) => this.getProjectAsync(orgId, id)))).filter(Boolean);
+    return (await readJsonBatch(this.store, ids.map((id) => `${rel}/${id}/project.json`))).filter(Boolean);
   }
 
   // --- repository -------------------------------------------------------
@@ -467,8 +457,8 @@ export class Source {
     const project = await readJson(`${this._projectRel(orgId, projectId)}/project.json`);
     if (!project) return null;
     if (typeof this.store.readJsonManyAsync === 'function') {
-      const rows = await this.store.readJsonManyAsync(project.repositories.map((id) => `${this._projectRel(orgId, projectId)}/repos/${id}.json`));
-      return this._repositoryAtRoot(orgId, projectId, rows.map((row) => row.json).find((repo) => repo && (repo.id === repoRef || repo.name === repoRef)) || null);
+      const rows = await readJsonBatch(this.store, project.repositories.map((id) => `${this._projectRel(orgId, projectId)}/repos/${id}.json`));
+      return this._repositoryAtRoot(orgId, projectId, rows.find((repo) => repo && (repo.id === repoRef || repo.name === repoRef)) || null);
     }
     for (const id of project.repositories) {
       const repo = await readJson(`${this._projectRel(orgId, projectId)}/repos/${id}.json`);
@@ -959,11 +949,7 @@ export class Source {
     const ids = typeof this.store.listJsonAsync === 'function'
       ? await this.store.listJsonAsync(rel, { cursor, limit })
       : this.store.listJson(rel, { cursor, limit });
-    if (typeof this.store.readJsonManyAsync === 'function') {
-      const rows = await this.store.readJsonManyAsync(ids.map((id) => `${rel}/${id}.json`));
-      return rows.map((row) => row.json).filter(Boolean);
-    }
-    return (await Promise.all(ids.map((id) => this.getChangeAsync(orgId, projectId, id)))).filter(Boolean);
+    return (await readJsonBatch(this.store, ids.map((id) => `${rel}/${id}.json`))).filter(Boolean);
   }
 
   _saveChange(orgId, projectId, change) {
@@ -1084,11 +1070,7 @@ export class Source {
     const ids = typeof this.store.listJsonAsync === 'function'
       ? await this.store.listJsonAsync(rel, { cursor, limit })
       : this.store.listJson(rel, { cursor, limit });
-    if (typeof this.store.readJsonManyAsync === 'function') {
-      const rows = await this.store.readJsonManyAsync(ids.map((id) => `${rel}/${id}.json`));
-      return rows.map((row) => row.json).filter(Boolean);
-    }
-    return (await Promise.all(ids.map((id) => this.getEvidenceAsync(orgId, projectId, id)))).filter(Boolean);
+    return (await readJsonBatch(this.store, ids.map((id) => `${rel}/${id}.json`))).filter(Boolean);
   }
 
   getArtifact(hash) {
@@ -1725,7 +1707,7 @@ export class Source {
     for (const [index, job] of jobs.entries()) {
       if (!job || typeof job.kind !== 'string' || !/^[A-Za-z0-9_.:-]{1,120}$/.test(job.kind)) throw new Error('workflow job kinds must be safe event names');
       if (!/^[A-Za-z0-9_.:-]{1,120}$/.test(jobIdList[index])) throw new Error('workflow job IDs must be safe event names');
-      if (Buffer.byteLength(JSON.stringify(job.payload ?? {})) > 16 * 1024) throw new Error('workflow job payload too large');
+      assertJsonBudget(job.payload ?? {}, { maxBytes: 16 * 1024, label: 'workflow job payload' });
       const needs = job.payload?.needs == null ? [] : Array.isArray(job.payload.needs) ? job.payload.needs : [job.payload.needs];
       if (needs.length > 100 || needs.some((dependency) => typeof dependency !== 'string' || !jobIds.has(dependency))) {
         throw new Error(`workflow job dependencies are invalid at index ${index}`);
@@ -1789,42 +1771,57 @@ export class Source {
     const ids = typeof this.store.listJsonAsync === 'function'
       ? await this.store.listJsonAsync(rel, { cursor, limit })
       : this.store.listJson(rel, { cursor, limit });
-    if (typeof this.store.readJsonManyAsync === 'function') {
-      const rows = await this.store.readJsonManyAsync(ids.map((id) => this._workflowRel(orgId, projectId, id)));
-      return rows.map((row) => row.json).filter(Boolean);
-    }
-    return (await Promise.all(ids.map((id) => this.getWorkflowAsync(orgId, projectId, id)))).filter(Boolean);
+    return (await readJsonBatch(this.store, ids.map((id) => this._workflowRel(orgId, projectId, id)))).filter(Boolean);
   }
 
   async dispatchWorkflowAsync({ orgId, projectId, workflowId = null, event, eventId = null, payload = {}, maxQueueDepth = 100_000, maxWorkflowJobs = 1_000 }) {
     if (typeof event !== 'string' || !/^[A-Za-z0-9_.:-]{1,120}$/.test(event)) throw new Error('event must be a safe event name');
-    if (Buffer.byteLength(JSON.stringify(payload)) > 64 * 1024) throw new Error('event payload too large');
+    assertJsonBudget(payload, { maxBytes: 64 * 1024, label: 'event payload' });
     const safeMaxWorkflowJobs = Number.isInteger(maxWorkflowJobs) && maxWorkflowJobs > 0 ? Math.min(maxWorkflowJobs, 100_000) : 1_000;
-    const resolvedEventId = eventId || randomHex(16);
-    if (String(resolvedEventId).length > 120) throw new Error('eventId must be at most 120 characters');
-    const workflows = await this.listWorkflowsAsync(orgId, projectId, { limit: 1000 });
-    const runs = [];
+    const resolvedEventId = eventId ?? randomHex(16);
+    if (typeof resolvedEventId !== 'string' || resolvedEventId.length < 1 || resolvedEventId.length > 120) throw new Error('eventId must be a string of 1-120 characters');
+    // Preflight the complete catalog before any queue mutation. Keep only
+    // matching definitions, bounded by the aggregate job budget.
+    const workflows = [];
     let dispatchedJobCount = 0;
-    for (const workflow of workflows.filter((candidate) => (!workflowId || candidate.id === workflowId) && candidate.enabled && candidate.triggers.includes(event))) {
-      if (dispatchedJobCount + workflow.jobs.length > safeMaxWorkflowJobs) throw new Error('workflow dispatch fanout exceeds configured limit');
-      dispatchedJobCount += workflow.jobs.length;
-      const jobKeys = new Map(workflow.jobs.map((definition, step) => [definition.payload?.jobId || String(step), `${orgId}:${projectId}:${workflow.id}:${resolvedEventId}:${step}`]));
-      const definitions = workflow.jobs.map((definition, step) => ({
-          kind: definition.kind,
-          payload: { workflowId: workflow.id, workflowVersion: workflow.version, event, eventId: resolvedEventId, step, input: payload, parameters: definition.payload },
-          orgId,
-          projectId,
-          maxQueueDepth,
-          dedupeKey: `${orgId}:${projectId}:${workflow.id}:${resolvedEventId}:${step}`,
-          dependsOn: (Array.isArray(definition.payload?.needs) ? definition.payload.needs : definition.payload?.needs ? [definition.payload.needs] : []).map((dependency) => jobKeys.get(dependency)).filter(Boolean),
-      }));
-      const jobs = typeof this.store.enqueueJobsAsync === 'function'
-        ? await this.jobs.enqueueBatch({ jobs: definitions, maxQueueDepth })
-        : await Promise.all(definitions.map((definition) => this.jobs.enqueue(definition)));
-      runs.push({ workflowId: workflow.id, version: workflow.version, jobs });
-    }
-    await this._asyncAudit({ event: 'workflow.dispatch', orgId, projectId, workflowEvent: event, eventId: resolvedEventId, workflowCount: runs.length });
-    return { event, eventId: resolvedEventId, workflows: runs };
+    let cursor;
+    do {
+      const page = workflowId
+        ? [await this.getWorkflowAsync(orgId, projectId, workflowId)].filter(Boolean)
+        : await this.listWorkflowsAsync(orgId, projectId, { cursor, limit: 1000 });
+      for (const workflow of page) {
+        if (!workflow.enabled || !workflow.triggers.includes(event)) continue;
+        this._validateWorkflow(workflow);
+        dispatchedJobCount += workflow.jobs.length;
+        if (dispatchedJobCount > safeMaxWorkflowJobs) throw new Error('workflow dispatch fanout exceeds configured limit');
+        workflows.push(workflow);
+      }
+      if (workflowId || page.length < 1000) break;
+      cursor = page.at(-1).id;
+    } while (true);
+    // PostgreSQL keeps every workflow batch and its dispatch audit in one
+    // transaction, including queue-capacity and later-batch failures.
+    return this._asyncTransaction(async () => {
+      const runs = [];
+      for (const workflow of workflows) {
+        const jobKeys = new Map(workflow.jobs.map((definition, step) => [definition.payload?.jobId || String(step), `${orgId}:${projectId}:${workflow.id}:${resolvedEventId}:${step}`]));
+        const definitions = workflow.jobs.map((definition, step) => ({
+            kind: definition.kind,
+            payload: { workflowId: workflow.id, workflowVersion: workflow.version, event, eventId: resolvedEventId, step, input: payload, parameters: definition.payload },
+            orgId,
+            projectId,
+            maxQueueDepth,
+            dedupeKey: `${orgId}:${projectId}:${workflow.id}:${resolvedEventId}:${step}`,
+            dependsOn: (Array.isArray(definition.payload?.needs) ? definition.payload.needs : definition.payload?.needs ? [definition.payload.needs] : []).map((dependency) => jobKeys.get(dependency)).filter(Boolean),
+        }));
+        const jobs = typeof this.store.enqueueJobsAsync === 'function'
+          ? await this.jobs.enqueueBatch({ jobs: definitions, maxQueueDepth })
+          : await Promise.all(definitions.map((definition) => this.jobs.enqueue(definition)));
+        runs.push({ workflowId: workflow.id, version: workflow.version, jobs });
+      }
+      await this._asyncAudit({ event: 'workflow.dispatch', orgId, projectId, workflowEvent: event, eventId: resolvedEventId, workflowCount: runs.length });
+      return { event, eventId: resolvedEventId, workflows: runs };
+    });
   }
 
   readAudit() {

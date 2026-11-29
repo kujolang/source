@@ -3,6 +3,7 @@
 // repository code; those remain untrusted step data for an isolated worker.
 
 import yaml from 'js-yaml';
+import { assertJsonBudget } from '../json-budget.js';
 
 const EVENT_NAMES = new Set(['push', 'pull_request', 'workflow_dispatch', 'schedule', 'issues', 'issue_comment', 'release']);
 
@@ -26,6 +27,7 @@ export function translateGitHubActions(raw, { path = '.github/workflows/workflow
   } catch {
     throw new Error('invalid GitHub Actions YAML');
   }
+  assertJsonBudget(document, { maxBytes: 1_000_000, label: 'expanded workflow YAML' });
   if (!document || typeof document !== 'object' || Array.isArray(document)) throw new Error('workflow YAML must be an object');
   const triggers = normalizeTriggers(document.on);
   if (!document.jobs || typeof document.jobs !== 'object' || Array.isArray(document.jobs)) throw new Error('workflow YAML must define jobs');
@@ -34,14 +36,15 @@ export function translateGitHubActions(raw, { path = '.github/workflows/workflow
   const translated = jobs.map(([jobId, definition]) => {
     safeText(jobId, 'job id', 120);
     if (!definition || typeof definition !== 'object' || Array.isArray(definition)) throw new Error(`job ${jobId} must be an object`);
+    if (Array.isArray(definition.needs) && definition.needs.length > 100) throw new Error(`job ${jobId} has too many needs dependencies`);
     const steps = Array.isArray(definition.steps) ? definition.steps : [];
     if (steps.length > 100) throw new Error(`job ${jobId} has too many steps`);
     const boundedSteps = steps.map((step) => {
       if (!step || typeof step !== 'object' || Array.isArray(step)) throw new Error(`job ${jobId} contains an invalid step`);
       return {
         name: typeof step.name === 'string' ? step.name.slice(0, 240) : undefined,
-        uses: typeof step.uses === 'string' ? step.uses.slice(0, 500) : undefined,
-        run: typeof step.run === 'string' ? step.run.slice(0, 16 * 1024) : undefined,
+        uses: typeof step.uses === 'string' ? safeText(step.uses, 'workflow action reference', 500) : undefined,
+        run: typeof step.run === 'string' ? safeText(step.run, 'workflow run step') : undefined,
         with: step.with && typeof step.with === 'object' ? step.with : undefined,
       };
     });
@@ -49,8 +52,8 @@ export function translateGitHubActions(raw, { path = '.github/workflows/workflow
       kind: 'github.actions.job',
       payload: {
         jobId,
-        runsOn: typeof definition['runs-on'] === 'string' ? definition['runs-on'].slice(0, 120) : 'self-hosted',
-        needs: Array.isArray(definition.needs) ? definition.needs.slice(0, 100) : definition.needs || [],
+        runsOn: typeof definition['runs-on'] === 'string' ? safeText(definition['runs-on'], 'workflow runs-on', 120) : 'self-hosted',
+        needs: Array.isArray(definition.needs) ? definition.needs : definition.needs || [],
         permissions: definition.permissions && typeof definition.permissions === 'object' ? definition.permissions : {},
         env: definition.env && typeof definition.env === 'object' ? definition.env : {},
         steps: boundedSteps,

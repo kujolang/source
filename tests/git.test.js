@@ -25,7 +25,7 @@ test('relocated metadata resolves Git only beneath the configured restored root'
   restored.store.findRepositoryAsync = async () => historical;
   assert.equal((await restored.resolveRepositoryAsync(org.id, project.id, repo.id)).barePath, expected, 'optimized store lookup also relocates');
   delete restored.store.findRepositoryAsync;
-  restored.store.readJsonManyAsync = async () => [{ json: historical }];
+  restored.store.readJsonManyAsync = async paths => [{ path: paths[0], json: historical }];
   assert.equal((await restored.resolveRepositoryAsync(org.id, project.id, repo.id)).barePath, expected, 'batched store lookup also relocates');
 });
 
