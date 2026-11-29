@@ -122,6 +122,7 @@ test('candidate export rejects filesystem aliases and corrupted blob bytes', asy
   await chmod(objectPath, 0o600);
   await writeFile(objectPath, deflateSync(Buffer.concat([Buffer.from('blob 5\0'), Buffer.from([1, 2, 3, 4, 5])])));
   await assert.rejects(() => exportCandidate({ repository: f.repository, candidate: original, workspace }), /blob content integrity mismatch/);
+  assert.deepEqual(await readdir(workspace), [], 'corrupt stream cleans partial export');
 });
 
 test('container executor pins its environment, quotes argv and cleans its exact workspace after success or runtime failure', async (t) => {
