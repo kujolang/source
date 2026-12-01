@@ -89,8 +89,13 @@ export function evaluateVerification({ candidate, policy, receipts, now = Date.n
   const checks = policy.checks.filter((check) => selected.has(check.id)).map((check) => {
     const identity = digest({ version: 1, candidate: { id: candidate.id, commit: candidate.headCommit, tree: candidate.tree }, policy: policyHash, check });
     if (forReuse && !check.deterministic) return { checkId: check.id, satisfied: false, reason: 'environment-dependent check must rerun' };
-    const matching = (byIdentity.get(identity) || []).filter((receipt) => check.producers.includes(receipt.producer)).sort((a, b) => b.execution.finishedAt - a.execution.finishedAt || Number(a.execution.status === 'pass') - Number(b.execution.status === 'pass') || b.recordedAt - a.recordedAt || a.id.localeCompare(b.id));
-    const latest = matching[0];
+    // Select the same first element as the stable precedence sort without
+    // allocating/sorting every historical execution for this check.
+    let latest;
+    for (const receipt of byIdentity.get(identity) || []) {
+      if (!check.producers.includes(receipt.producer)) continue;
+      if (!latest || (latest.execution.finishedAt - receipt.execution.finishedAt || Number(receipt.execution.status === 'pass') - Number(latest.execution.status === 'pass') || latest.recordedAt - receipt.recordedAt || receipt.id.localeCompare(latest.id)) < 0) latest = receipt;
+    }
     if (!latest) return { checkId: check.id, satisfied: false, reason: 'no receipt for exact candidate, policy and inputs' };
     if (latest.expiresAt <= now) return { checkId: check.id, satisfied: false, reason: 'receipt expired' };
     if (latest.execution.status !== 'pass') return { checkId: check.id, satisfied: false, reason: `latest execution ${latest.execution.status}`, receiptId: latest.id };

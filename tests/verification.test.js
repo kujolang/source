@@ -87,3 +87,25 @@ test('many selected checks hash each receipt once and preserve latest failure ti
   assert.ok(result.checks.every(check => check.reason === 'latest execution fail'));
   assert.deepEqual(result, evaluateVerification({ candidate, policy: multi, receipts: [...receipts].reverse(), now: 11000 }));
 });
+
+test('verification selects the same receipt as stable precedence ordering without sorting history', () => {
+  const base = receipt();
+  let seed = 123;
+  const receipts = Array.from({ length: 1000 }, (_, i) => {
+    seed = (seed * 1664525 + 1013904223) >>> 0;
+    const { id, recordedAt, ...content } = base;
+    content.execution = { ...content.execution, finishedAt: 9900 + seed % 100, status: ['pass', 'fail', 'cancelled'][i % 3] };
+    content.artifactRef = { hash: i.toString(16).padStart(64, '0') };
+    content.producer = i % 7 ? 'verifier' : 'untrusted';
+    return { ...content, recordedAt: i % 5, id: digest(content) };
+  });
+  const compare = (a, b) => b.execution.finishedAt - a.execution.finishedAt || Number(a.execution.status === 'pass') - Number(b.execution.status === 'pass') || b.recordedAt - a.recordedAt || a.id.localeCompare(b.id);
+  for (const ordered of [receipts, [...receipts].reverse()]) {
+    const expected = ordered.filter(r => r.producer === 'verifier').sort(compare)[0];
+    const result = evaluateVerification({ candidate, policy, receipts: ordered, now: 11000 });
+    assert.equal(result.checks[0].receiptId, expected.id);
+    assert.equal(result.ok, expected.execution.status === 'pass');
+    const expired = ordered.map(r => { const { id, recordedAt, ...content } = r; content.expiresAt = 10000; return { ...content, recordedAt, id: digest(content) }; });
+    assert.equal(evaluateVerification({ candidate, policy, receipts: expired, now: 11000 }).checks[0].reason, 'receipt expired');
+  }
+});
