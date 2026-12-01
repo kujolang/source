@@ -12,6 +12,10 @@ import fs from 'node:fs';
 import path from 'node:path';
 import { createHash } from 'node:crypto';
 import { DatabaseSync } from 'node:sqlite';
+import { AsyncLocalStorage } from 'node:async_hooks';
+import { types } from 'node:util';
+import { setTimeout as delay } from 'node:timers/promises';
+import { Semaphore } from './concurrency.js';
 
 function sleepSync(milliseconds) {
   const signal = new Int32Array(new SharedArrayBuffer(4));
@@ -19,11 +23,16 @@ function sleepSync(milliseconds) {
 }
 
 export class SqliteStore {
-  constructor(root) {
+  constructor(root, { maxPending = 256 } = {}) {
+    if (!Number.isSafeInteger(maxPending) || maxPending < 0 || maxPending > 10000) throw new Error('SQLite maxPending must be an integer from 0 to 10000');
+    this._context = new AsyncLocalStorage();
+    this._admission = new Semaphore({ capacity: 1, queue: maxPending });
+    this._owner = null;
+    this._rateLimitOps = 0;
     this.root = root;
     this._txDepth = 0;
     fs.mkdirSync(root, { recursive: true });
-    this.db = new DatabaseSync(path.join(root, 'source.sqlite'));
+    this._db = new DatabaseSync(path.join(root, 'source.sqlite'));
     // UTF-16 ordering matches the JSON store's JavaScript sort, including
     // supplementary characters. Used only as a derived index key.
     this.db.function('source_name_key', { deterministic: true }, (value) => {
@@ -56,6 +65,7 @@ export class SqliteStore {
         count INTEGER NOT NULL,
         reset_at INTEGER NOT NULL
       );
+      CREATE INDEX IF NOT EXISTS rate_limits_expiry ON rate_limits(reset_at);
     `;
     for (let attempt = 0; ; attempt += 1) {
       try {
@@ -120,7 +130,7 @@ export class SqliteStore {
     return row ? JSON.parse(row.json) : null;
   }
 
-  async getCapabilityByCredentialAsync(credential) { return this.getCapabilityByCredential(credential); }
+  async getCapabilityByCredentialAsync(credential) { return this._withConnection(() => this.getCapabilityByCredential(credential)); }
 
   // --- metadata counters --------------------------------------------------
   getMeta(key) {
@@ -147,6 +157,9 @@ export class SqliteStore {
 
   allowRateLimit(key, limit, windowMs, now = Date.now(), cost = 1) {
     const safeCost = Math.min(1000, Math.max(1, Math.trunc(cost)));
+    if (++this._rateLimitOps % 1000 === 0) {
+      this.db.prepare('DELETE FROM rate_limits WHERE key IN (SELECT key FROM rate_limits WHERE reset_at <= ? ORDER BY reset_at LIMIT 1000)').run(now);
+    }
     const row = this.db.prepare(`
       INSERT INTO rate_limits (key, count, reset_at) VALUES (?, ?, ?)
       ON CONFLICT(key) DO UPDATE SET
@@ -183,29 +196,111 @@ export class SqliteStore {
       .map((r) => JSON.parse(r.line));
   }
 
-  // --- transactions -------------------------------------------------------
-  // Re-entrant: nested transaction() calls are no-ops (the outermost call owns
-  // BEGIN/COMMIT). This lets composite operations compose transactional steps.
-  transaction(fn) {
-    if (this._txDepth > 0) {
-      this._txDepth += 1;
-      try {
-        return fn();
-      } finally {
-        this._txDepth -= 1;
-      }
+  // All public database methods pass through this accessor. An unrelated
+  // synchronous caller cannot join or observe an in-flight async transaction.
+  get db() {
+    const context = this._context.getStore();
+    if (context && !context.active) throw new Error('SQLite context is no longer active');
+    if (this._owner && (context?.root || context) !== this._owner) {
+      throw Object.assign(new Error('SQLite connection is owned by another operation; use the async API'), { code: 'SQLITE_TRANSACTION_BUSY' });
     }
-    this._txDepth = 1;
-    this.db.exec('BEGIN');
-    try {
-      const result = fn();
-      this.db.exec('COMMIT');
-      return result;
-    } catch (e) {
-      this.db.exec('ROLLBACK');
-      throw e;
-    } finally {
-      this._txDepth = 0;
-    }
+    return this._db;
   }
+
+  async _withConnection(fn) {
+    const parent = this._context.getStore();
+    if (parent) {
+      if (!parent.active) throw new Error('SQLite context is no longer active');
+      if (parent.mode === 'sync') throw new Error('synchronous SQLite callbacks cannot use asynchronous operations');
+      return fn();
+    }
+    const release = await this._admission.acquire();
+    if (!release) throw Object.assign(new Error('SQLite admission capacity exhausted'), { code: 'DB_ADMISSION_EXHAUSTED' });
+    const context = { active: true, mode: 'async' };
+    this._owner = context;
+    try { return await this._context.run(context, fn); }
+    finally { context.active = false; this._owner = null; release(); }
+  }
+
+  _syncCallback(fn) {
+    if (types.isAsyncFunction(fn)) throw new Error('SQLite transaction requires a synchronous callback; use transactionAsync');
+    const parent = this._context.getStore();
+    const context = { active: true, mode: 'sync', root: parent?.root || parent };
+    try {
+      return this._context.run(context, () => {
+        const result = fn();
+        if (result && typeof result.then === 'function') {
+          // Observe the rejected misuse; its inherited context expires below,
+          // preventing continuations from writing after rollback.
+          Promise.resolve(result).catch(() => {});
+          throw new Error('SQLite transaction requires a synchronous callback; use transactionAsync');
+        }
+        return result;
+      });
+    } finally { context.active = false; }
+  }
+
+  transaction(fn) {
+    const db = this.db; // Validate ownership even for nested transactions.
+    if (this._txDepth) return this._syncCallback(fn);
+    const run = () => {
+      let begun = false;
+      try {
+        db.exec('BEGIN IMMEDIATE'); begun = true; this._txDepth = 1;
+        const result = this._syncCallback(fn);
+        db.exec('COMMIT'); return result;
+      } catch (error) {
+        if (begun) db.exec('ROLLBACK');
+        throw error;
+      } finally { this._txDepth = 0; }
+    };
+    if (this._context.getStore()) return run();
+    const context = { active: true, mode: 'sync' };
+    this._owner = context;
+    try { return this._context.run(context, run); }
+    finally { context.active = false; this._owner = null; }
+  }
+
+  async transactionAsync(fn) {
+    return this._withConnection(async () => {
+      if (this._txDepth) return fn();
+      const db = this.db;
+      let begun = false;
+      try {
+        // Never spend the synchronous busy timeout blocking a different async
+        // connection's owning callback. Retry only lock acquisition, not work.
+        const deadline = performance.now() + 5000;
+        for (;;) {
+          let busy;
+          db.exec('PRAGMA busy_timeout = 0');
+          try { db.exec('BEGIN IMMEDIATE'); begun = true; }
+          catch (error) {
+            if (error?.code !== 'ERR_SQLITE_ERROR' || !/database is locked|SQLITE_BUSY/i.test(error.message)) throw error;
+            busy = error;
+          } finally { db.exec('PRAGMA busy_timeout = 5000'); }
+          if (begun) break;
+          if (performance.now() >= deadline) throw busy;
+          await delay(10);
+        }
+        this._txDepth = 1;
+        const result = await fn();
+        db.exec('COMMIT'); return result;
+      } catch (error) {
+        if (begun) db.exec('ROLLBACK');
+        throw error;
+      } finally { this._txDepth = 0; }
+    });
+  }
+
+  readJsonAsync(...args) { return this._withConnection(() => this.readJson(...args)); }
+  listJsonAsync(...args) { return this._withConnection(() => this.listJson(...args)); }
+  getMetaAsync(...args) { return this._withConnection(() => this.getMeta(...args)); }
+  getArtifactAsync(...args) { return this._withConnection(() => this.getArtifact(...args)); }
+  readAuditAsync(...args) { return this._withConnection(() => this.readAudit(...args)); }
+  writeJsonAsync(...args) { return this.transactionAsync(() => this.writeJson(...args)); }
+  setMetaAsync(...args) { return this.transactionAsync(() => this.setMeta(...args)); }
+  nextIdAsync(...args) { return this.transactionAsync(() => this.nextId(...args)); }
+  putArtifactAsync(...args) { return this.transactionAsync(() => this.putArtifact(...args)); }
+  auditAsync(...args) { return this.transactionAsync(() => this.audit(...args)); }
+  allowRateLimitAsync(...args) { return this.transactionAsync(() => this.allowRateLimit(...args)); }
 }

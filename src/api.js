@@ -221,7 +221,9 @@ function staticAsset(res, pathname, method) {
 
 function isRetryableStoreError(error) {
   const code = String(error?.code || '');
-  return code === 'DB_ADMISSION_EXHAUSTED'
+  return code === 'SQLITE_TRANSACTION_BUSY'
+    || (code === 'ERR_SQLITE_ERROR' && [5, 6].includes(Number(error.errcode) & 255))
+    || code === 'DB_ADMISSION_EXHAUSTED'
     || code === 'CANONICAL_ADMISSION_EXHAUSTED'
     || code === 'ECONNRESET'
     || code === 'ECONNREFUSED'
