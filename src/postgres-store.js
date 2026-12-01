@@ -2010,7 +2010,7 @@ class PostgresStore {
   }
 
   async readHumanSessionAsync(sessionId) {
-    const rows = await this._runAsync(`SELECT json FROM ${this._qualified('human_sessions')} WHERE id = ${escapeSqlLiteral(sessionId)} LIMIT 1`);
+    const rows = await this._fetchJsonRowsAsync(`SELECT json FROM ${this._qualified('human_sessions')} WHERE id = ${escapeSqlLiteral(sessionId)} LIMIT 1`);
     return rows[0]?.json || null;
   }
 

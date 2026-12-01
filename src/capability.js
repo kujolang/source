@@ -13,6 +13,12 @@ function hashCredential(credential) {
   return createHash('sha256').update(credential, 'utf8').digest('hex');
 }
 
+// Missing or malformed persisted expiry must never create a timeless grant.
+export function isExpired(expiresAt, now = Date.now()) {
+  const expiry = typeof expiresAt === 'string' ? Date.parse(expiresAt) : NaN;
+  return !Number.isFinite(expiry) || expiry <= now;
+}
+
 export class CapabilityService {
   constructor(store) {
     this.store = store;
@@ -125,7 +131,7 @@ export class CapabilityService {
     const cap = this.lookup(credential);
     if (!cap) return { ok: false, reason: 'unknown credential' };
     if (cap.revoked) return { ok: false, reason: 'revoked' };
-    if (new Date(cap.expiresAt).getTime() < Date.now()) {
+    if (isExpired(cap.expiresAt)) {
       return { ok: false, reason: 'expired' };
     }
     if (cap.denied && cap.denied.includes(action)) {
@@ -142,7 +148,7 @@ export class CapabilityService {
     const cap = await this.lookupAsync(credential);
     if (!cap) return { ok: false, reason: 'unknown credential' };
     if (cap.revoked) return { ok: false, reason: 'revoked' };
-    if (new Date(cap.expiresAt).getTime() < Date.now()) return { ok: false, reason: 'expired' };
+    if (isExpired(cap.expiresAt)) return { ok: false, reason: 'expired' };
     if (cap.denied && cap.denied.includes(action)) return { ok: false, reason: `denied: ${action}` };
     if (cap.allowed && cap.allowed.length > 0 && !cap.allowed.includes(action)) {
       return { ok: false, reason: `not allowed: ${action}` };
@@ -160,4 +166,16 @@ export class CapabilityService {
     this._cacheAt = 0;
     return true;
   }
+  async revokeAsync(id) {
+    const cap = this.store.readJsonAsync ? await this.store.readJsonAsync(this._rel(id)) : this.store.readJson(this._rel(id));
+    if (!cap) return false;
+    cap.revoked = true;
+    if (this.store.writeJsonAsync) await this.store.writeJsonAsync(this._rel(id), cap);
+    else this.store.writeJson(this._rel(id), cap);
+    this._generation += 1;
+    this._cache.delete(cap.credential);
+    this._cacheAt = 0;
+    return true;
+  }
+
 }

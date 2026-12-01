@@ -16,7 +16,7 @@ import { AsyncLocalStorage } from 'node:async_hooks';
 import { Store } from './store.js';
 import { GitRepo } from './git.js';
 import { artifactsBinding, artifactsFromEnv, checkArtifactsProtection } from './integrations/artifacts.js';
-import { CapabilityService } from './capability.js';
+import { CapabilityService, isExpired } from './capability.js';
 import {
   createProject,
   createWork,
@@ -225,8 +225,10 @@ export class Source {
     if (!(await this.getOrgAsync(orgId))) throw new Error(`org not found: ${orgId}`);
     if (!(await this.getPrincipalAsync(principalId))) throw new Error(`principal not found: ${principalId}`);
     const membership = { orgId, principalId, role, createdAt: new Date().toISOString() };
-    await this._asyncWrite(this._orgMemberRel(orgId, principalId), membership);
-    await this._asyncAudit({ event: 'org.member.add', orgId, principalId, role });
+    await this._asyncTransaction(async () => {
+      await this._asyncWrite(this._orgMemberRel(orgId, principalId), membership);
+      await this._asyncAudit({ event: 'org.member.add', orgId, principalId, role });
+    });
     return membership;
   }
 
@@ -408,14 +410,16 @@ export class Source {
   }
 
   async bindArtifactsRepositoryAsync({ orgId, projectId, repoId, name, createRemote = false }) {
-    if (!this.artifacts) throw new Error('Artifacts Worker configuration required');
-    const repository = await this.getRepositoryAsync(orgId, projectId, repoId);
-    if (!repository) throw new Error('repository not found');
-    if (repository.artifacts && repository.artifacts.name !== name) throw new Error('repository already bound to a different Artifacts repository');
-    const binding = await this.artifacts.bind(new GitRepo(repository.barePath), name, { createRemote, expectedBinding: repository.artifacts });
-    await this._asyncWrite(`${this._projectRel(orgId, projectId)}/repos/${repoId}.json`, { ...repository, artifacts: binding });
-    await this._asyncAudit({ event: 'repository.artifacts.bind', orgId, projectId, repoId, name });
-    return binding;
+    return this._projectMutationAsync(orgId, projectId, async () => {
+      if (!this.artifacts) throw new Error('Artifacts Worker configuration required');
+      const repository = await this.getRepositoryAsync(orgId, projectId, repoId);
+      if (!repository) throw new Error('repository not found');
+      if (repository.artifacts && repository.artifacts.name !== name) throw new Error('repository already bound to a different Artifacts repository');
+      const binding = await this.artifacts.bind(new GitRepo(repository.barePath), name, { createRemote, expectedBinding: repository.artifacts });
+      await this._asyncWrite(`${this._projectRel(orgId, projectId)}/repos/${repoId}.json`, { ...repository, artifacts: binding });
+      await this._asyncAudit({ event: 'repository.artifacts.bind', orgId, projectId, repoId, name });
+      return binding;
+    });
   }
 
   async getArtifactAsync(hash) {
@@ -570,14 +574,16 @@ export class Source {
   }
 
   async issueSessionCapabilityAsync({ orgId, projectId, workId, principalId }) {
-    const cap = await this.capabilities.issueAsync({
-      principalId,
-      scope: { org: orgId, project: projectId, work: workId },
-      allowed: ['read_source', 'read_context', 'submit_change', 'submit_evidence'],
-      denied: ['accept_change', 'modify_policy', 'publish_release'],
+    return this._asyncTransaction(async () => {
+      const cap = await this.capabilities.issueAsync({
+        principalId,
+        scope: { org: orgId, project: projectId, work: workId },
+        allowed: ['read_source', 'read_context', 'submit_change', 'submit_evidence'],
+        denied: ['accept_change', 'modify_policy', 'publish_release'],
+      });
+      await this._asyncAudit({ event: 'capability.issue', orgId, projectId, workId, principalId, capabilityId: cap.id });
+      return cap;
     });
-    await this._asyncAudit({ event: 'capability.issue', orgId, projectId, workId, principalId, capabilityId: cap.id });
-    return cap;
   }
 
   // Issue a project-scoped capability for Git transport (clone/fetch/push).
@@ -716,7 +722,7 @@ export class Source {
       this.revokeHumanSession(sessionId);
       return null;
     }
-    if (capability.expiresAt && new Date(capability.expiresAt).getTime() < Date.now()) {
+    if (isExpired(capability.expiresAt)) {
       this.revokeHumanSession(sessionId);
       return null;
     }
@@ -725,11 +731,11 @@ export class Source {
       this.revokeHumanSession(sessionId);
       return null;
     }
-    if (session.expiresAt && new Date(session.expiresAt).getTime() < Date.now()) {
+    if (isExpired(session.expiresAt)) {
       this.revokeHumanSession(sessionId);
       return null;
     }
-    return session;
+    return { ...session, scope: capability.scope, capabilityId: capability.id };
   }
 
   async getHumanSessionAsync(sessionId) {
@@ -747,37 +753,36 @@ export class Source {
     if (!session.credential) return invalidate();
     const capability = await this.capabilities.lookupAsync(session.credential);
     if (!capability || capability.revoked) return invalidate();
-    if (capability.expiresAt && new Date(capability.expiresAt).getTime() < Date.now()) return invalidate();
-    if (session.revoked || (session.expiresAt && new Date(session.expiresAt).getTime() < Date.now())) return invalidate();
-    return session;
+    if (isExpired(capability.expiresAt)) return invalidate();
+    if (session.revoked || isExpired(session.expiresAt)) return invalidate();
+    return { ...session, scope: capability.scope, capabilityId: capability.id };
   }
 
   revokeHumanSession(sessionId) {
     if (typeof sessionId !== 'string' || !/^[a-f0-9]{48}$/.test(sessionId)) return null;
-    if (typeof this.store.deleteHumanSession === 'function') {
-      this.store.deleteHumanSession(sessionId);
-      return;
-    }
-    const rel = this._humanSessionRel(sessionId);
-    const session = this.store.readJson(rel);
-    if (!session) return;
-    session.revoked = true;
-    this.store.writeJson(rel, session);
+    return this.store.transaction(() => {
+      const rel = this._humanSessionRel(sessionId);
+      const session = this.store.readHumanSession ? this.store.readHumanSession(sessionId) : this.store.readJson(rel);
+      if (!session) return;
+      const cap = session.credential ? this.capabilities.lookup(session.credential) : null;
+      if (cap) this.capabilities.revoke(cap.id);
+      if (this.store.deleteHumanSession) this.store.deleteHumanSession(sessionId);
+      else this.store.writeJson(rel, { ...session, revoked: true });
+    });
   }
 
   async revokeHumanSessionAsync(sessionId) {
     if (typeof sessionId !== 'string' || !/^[a-f0-9]{48}$/.test(sessionId)) return null;
-    if (typeof this.store.deleteHumanSessionAsync === 'function') {
-      await this.store.deleteHumanSessionAsync(sessionId);
-      return;
-    }
-    const rel = this._humanSessionRel(sessionId);
-    const session = typeof this.store.readJsonAsync === 'function'
-      ? await this.store.readJsonAsync(rel)
-      : this.store.readJson(rel);
-    if (!session) return;
-    session.revoked = true;
-    await this._asyncWrite(rel, session);
+    return this._asyncTransaction(async () => {
+      const rel = this._humanSessionRel(sessionId);
+      const session = this.store.readHumanSessionAsync ? await this.store.readHumanSessionAsync(sessionId)
+        : this.store.readJsonAsync ? await this.store.readJsonAsync(rel) : this.store.readJson(rel);
+      if (!session) return;
+      const cap = session.credential ? await this.capabilities.lookupAsync(session.credential) : null;
+      if (cap) await this.capabilities.revokeAsync(cap.id);
+      if (this.store.deleteHumanSessionAsync) await this.store.deleteHumanSessionAsync(sessionId);
+      else await this._asyncWrite(rel, { ...session, revoked: true });
+    });
   }
 
   // --- work -------------------------------------------------------------
@@ -792,8 +797,10 @@ export class Source {
   async createWorkAsync({ orgId, projectId, intent, type = 'task', requester, requirements = [], acceptanceConditions = [], requiredEvidence = [], priority = 'medium' }) {
     const id = await nextIdAsync(this.store, 'work');
     const work = createWork({ id, type, intent, requester, requirements, acceptanceConditions, requiredEvidence, priority });
-    await this._asyncWrite(`${this._projectRel(orgId, projectId)}/work/${id}.json`, work);
-    await this._asyncAudit({ event: 'work.create', orgId, projectId, workId: id, intent });
+    await this._asyncTransaction(async () => {
+      await this._asyncWrite(`${this._projectRel(orgId, projectId)}/work/${id}.json`, work);
+      await this._asyncAudit({ event: 'work.create', orgId, projectId, workId: id, intent });
+    });
     return work;
   }
 
@@ -1071,11 +1078,7 @@ export class Source {
   }
 
   async getEvidenceManyAsync(orgId, projectId, evidenceIds) {
-    if (typeof this.store.readJsonManyAsync === 'function') {
-      const rows = await this.store.readJsonManyAsync(evidenceIds.map((id) => `${this._projectRel(orgId, projectId)}/evidence/${id}.json`));
-      return rows.map((row) => row.json).filter(Boolean);
-    }
-    return (await Promise.all(evidenceIds.map((id) => this.getEvidenceAsync(orgId, projectId, id)))).filter(Boolean);
+    return (await readJsonBatch(this.store, evidenceIds.map(id => `${this._projectRel(orgId, projectId)}/evidence/${id}.json`))).filter(Boolean);
   }
 
   listEvidence(orgId, projectId) {
