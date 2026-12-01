@@ -195,3 +195,13 @@ small follow-up; the receipt identifies the exact post-full-suite file delta.
 SignalBox: no new captures warranted. Fixed findings, routine verification and
 known historical boundaries are not new unresolved captures. The detailed handoff
 and current-state correction are consolidated into Strata after push.
+
+## Hosted CI closeout
+
+[GitHub CI run 46565581080](https://github.com/kujolang/source/actions/runs/46565581080)
+completed successfully for `a7dfa34ca4baabc630b07d18e72f313d78cc0e9f`. Both
+`deterministic` and `kujo-release-gate` passed, verifying the final code including
+session metadata hydration on Node22, PostgreSQL16 and the container failover
+gate. This closes the verification gap caused by local disk exhaustion; the
+failed local integration receipt remains preserved. Browser/staging validation
+and broader production-capacity certification are not implied.

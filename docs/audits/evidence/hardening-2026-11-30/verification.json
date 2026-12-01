@@ -341,6 +341,15 @@
     "Legacy synchronous PostgreSQL transactions and JSON nontransactionality remain."
   ],
   "ci": {
-    "status": "pending push verification"
+    "status": "completed",
+    "conclusion": "success",
+    "runId": 46565581080,
+    "testedCommit": "a7dfa34ca4baabc630b07d18e72f313d78cc0e9f",
+    "url": "https://github.com/kujolang/source/actions/runs/46565581080",
+    "jobs": [
+      "deterministic",
+      "kujo-release-gate"
+    ],
+    "note": "Hosted CI verifies the final code including session metadata hydration. Local disk-exhaustion failure is retained as historical evidence."
   }
 }
