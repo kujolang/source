@@ -9,7 +9,9 @@ across records — the JSON store's documented gap.
 `src/sqlite-store.js` adds `SqliteStore`, a zero-dependency backend built on
 `node:sqlite` (Node ≥ 22.5). It implements the exact same interface as the JSON
 `Store` (`readJson`, `writeJson`, `listJson`, `getMeta`, `setMeta`,
-`putArtifact`, `getArtifact`, `audit`, `readAudit`) plus `transaction(fn)`.
+`putArtifact`, `getArtifact`, `audit`, `readAudit`) plus `transaction(fn)` and owned `transactionAsync(fn)` callbacks. Async
+record, metadata, artifact, audit, credential lookup and counter methods share
+bounded connection admission.
 
 The `Source` constructor now accepts an optional store:
 
@@ -26,7 +28,7 @@ The CLI selects the backend with `--store sqlite` (or `SOURCE_STORE=sqlite`):
 node bin/source.js --store sqlite init --name source.kujolang.ai
 ```
 
-The JSON store remains the default (and the only option on Node < 22.5).
+The JSON store remains the default. Use a Node release supported by `package.json`.
 
 SQLite enables WAL mode with `synchronous=FULL` and a five-second busy timeout;
 startup retries transient schema-lock races when multiple local processes open
@@ -40,8 +42,9 @@ Run `npm run test:scale` to exercise concurrent-process coordination.
 The JSON store writes each record independently. A `submitChange` writes the
 Change, then the Work, then the Session as three separate files; a crash
 between them leaves a partial state. SQLite makes the synchronous operations
-listed below atomic. This guarantee does not extend to asynchronous Source
-service methods or HTTP workflows.
+listed below atomic. Async service operations that group writes and audits in
+`transactionAsync` now receive the same database rollback guarantee. Git and
+remote Worker effects remain outside database atomicity.
 
 The multi-record operations in `source.js` are now wrapped in
 `store.transaction(...)`:
@@ -60,13 +63,14 @@ Git owns source and is not part of the SQLite database.
 
 ## Schema
 
-A single `source.sqlite` file (WAL mode) with four tables:
+A single `source.sqlite` file (WAL mode) with five tables:
 
 ```text
 records    (path TEXT PRIMARY KEY, json TEXT)   — domain records, keyed by path
 meta       (key TEXT PRIMARY KEY, value TEXT)   — ID counters
 artifacts  (hash TEXT PRIMARY KEY, bytes BLOB)  — content-addressed evidence
 audit      (seq INTEGER PRIMARY KEY, line TEXT) — append-only audit log
+rate_limits (key TEXT PRIMARY KEY, count, reset_at) — fixed-window counters
 ```
 
 The `path` key is the same logical path the JSON store uses on disk
@@ -83,21 +87,38 @@ The JSON store's `transaction(fn)` is a no-op wrapper — it keeps the interface
 uniform but does **not** provide atomicity. This is a documented limitation, not
 a silent claim.
 
-`SqliteStore` does not implement `transactionAsync`. Source's asynchronous
-service wrapper therefore cannot roll back a multi-step operation on SQLite:
-for example, a failed workflow-creation audit can leave the workflow persisted.
-Use PostgreSQL for asynchronous serving paths that require atomic mutation and
-audit. Do not pass asynchronous callbacks to the synchronous `transaction(fn)`
-API. Proper async support requires explicit connection ownership, serialization
-and coordination with synchronous callers; simply awaiting inside the existing
-shared transaction-depth counter is unsafe. This remains an open integrity gap,
-tracked in the second 2026-11-29 pre-release audit.
+`transactionAsync(fn)` owns the connection across awaited work. Independent async
+operations queue behind it; the default admits one active operation and 256
+waiters. `new SqliteStore(root, { maxPending })` accepts 0–10,000 waiters. Overflow
+uses `DB_ADMISSION_EXHAUSTED` and HTTP 503. Synchronous access from an unrelated
+caller fails with `SQLITE_TRANSACTION_BUSY` instead of joining or reading an
+uncommitted transaction. Use async methods for concurrent serving paths.
+
+Nested transactions share the outer transaction; they are not savepoints. Await
+all operations in the callback. Detached continuations cannot use a completed
+transaction context. Synchronous `transaction(fn)` rejects async callbacks and
+thenables; use `transactionAsync` for those callbacks. Do not cache a raw database
+handle and use it concurrently to bypass store ownership.
+
+Async writer-lock acquisition retries for up to five seconds without blocking
+another connection's JavaScript callback. Only acquisition is retried; the
+transaction callback is never replayed. SQLite statements still execute
+synchronously and this is not a pooled high-concurrency database.
+
+Every 1,000 rate-limit operations, an expiry index supports deleting at most
+1,000 expired counters. Active windows are retained. This bounds cleanup work
+and removes obsolete clients; it is not a global cap on active client keys.
+
+The prior H2-08 async rollback gap is resolved by this implementation and the
+2026-11-30 storage/session regression suite. Historical audit probes describe
+the old implementation, not the current guarantee.
 
 ## What this delivers vs. what it does not
 
 **Delivers:**
 
-- ACID transactions across records for synchronous transaction callbacks.
+- ACID transactions across records, metadata, artifacts and audits in owned
+  synchronous or asynchronous transaction callbacks.
 - Single-file durability (WAL, crash-safe).
 - The same interface, so `Source`, `CapabilityService`, and `nextId` work
   unchanged.
@@ -147,14 +168,13 @@ host to include network and load-balancer behavior.
 
 ## Node version
 
-`node:sqlite` requires Node ≥ 22.5 (unflagged in 23.4+, stable in 24). The
-project's `engines` field still says `>=18` because the JSON store works there;
-SQLite is opt-in. The runtime emits an `ExperimentalWarning` on Node 23 — it is
-informational, not a failure.
+Follow the supported versions in `package.json`: Node 22.23.4+, 24.22.1+
+(within their respective major lines), or 26.12.1+. The backend uses the bundled
+`node:sqlite`; it does not install a native SQLite dependency.
 
 ## Tests
 
-`tests/store.test.js` covers:
+`tests/store.test.js` and `tests/storage-session-hardening.test.js` cover:
 
 - transaction commit, rollback, and re-entrancy;
 - the JSON store's no-op transaction (documented limitation);

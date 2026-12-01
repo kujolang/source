@@ -1,0 +1,346 @@
+{
+  "date": "2026-11-30",
+  "branch": "codex/agent-native-integration",
+  "baseline": "3385616da23fb4563a60ab06548bef2becdb782e",
+  "implementationCommit": "3da3c77b4f5aaeba6b445f7cd8538a00f85995fd",
+  "node": "v26.12.1",
+  "linux": {
+    "node": "v26.13.0",
+    "image": "node:26-alpine",
+    "imageId": "sha256:02a728b94c55ca63ed829ab3194fab42ea4633551821a62f230a1818577c435e"
+  },
+  "postgres": "14.20",
+  "logs": [
+    {
+      "file": "audit-results/hardening-2026-11-30/additional-before.log",
+      "sha256": "37f988fc023ff3489c578310ce5915de51c0ad7eacd471d9cc739148a46e64ff",
+      "counts": {
+        "tests": 1,
+        "pass": 0,
+        "fail": 1,
+        "cancelled": 0,
+        "skipped": 0,
+        "duration_ms": 1112.843265
+      },
+      "diskExhaustion": false
+    },
+    {
+      "file": "audit-results/hardening-2026-11-30/baseline.log",
+      "sha256": "610d9f7c6cd85cc35806c095c15e29dcd361896de895041e4822c76dd4471f8c",
+      "command": "GIT_CONFIG_COUNT=1 GIT_CONFIG_KEY_0=credential.helper GIT_CONFIG_VALUE_0='' GIT_TERMINAL_PROMPT=0 npm test",
+      "counts": {
+        "tests": 466,
+        "pass": 419,
+        "fail": 1,
+        "cancelled": 0,
+        "skipped": 46,
+        "duration_ms": 912903.533932
+      },
+      "diskExhaustion": false
+    },
+    {
+      "file": "audit-results/hardening-2026-11-30/cloudflare.log",
+      "sha256": "fc165becc83a44d705180430fb53a7b84ebe5082348336a9bd02d43c73b383b9",
+      "command": "npm run test:cloudflare",
+      "counts": {
+        "tests": 6,
+        "pass": 6,
+        "fail": 0,
+        "cancelled": 0,
+        "skipped": 0,
+        "duration_ms": 1043.771584
+      },
+      "diskExhaustion": false
+    },
+    {
+      "file": "audit-results/hardening-2026-11-30/dependencies.log",
+      "sha256": "27f25c80936b860c29523c446ef4d6c6759eace22d1b06b656e7070de8348b1f",
+      "command": "npm audit --omit=dev",
+      "diskExhaustion": false
+    },
+    {
+      "file": "audit-results/hardening-2026-11-30/docker.log",
+      "sha256": "192810742b73c1e5e7226e070cc85be0f626f41b8d36e39da78fe434e3d58ac3",
+      "diskExhaustion": false
+    },
+    {
+      "file": "audit-results/hardening-2026-11-30/focused.log",
+      "sha256": "cdcf8bff8307fc509778ae5fb7fc1c314fdb6e0830af8f8926e4221a7db42522",
+      "counts": {
+        "tests": 71,
+        "pass": 71,
+        "fail": 0,
+        "cancelled": 0,
+        "skipped": 0,
+        "duration_ms": 109145.162473
+      },
+      "diskExhaustion": false
+    },
+    {
+      "file": "audit-results/hardening-2026-11-30/format.log",
+      "sha256": "b8089469d07361a635cef3f6f1107f870a3b6a27b658dc1fc74b358381b4e8a6",
+      "diskExhaustion": false
+    },
+    {
+      "file": "audit-results/hardening-2026-11-30/full-final.log",
+      "sha256": "1833bdcf22e042448cad2dd4ca417d9b512a9d4f19daaef965cbabb5a8406eb0",
+      "command": "GIT_CONFIG_COUNT=1 GIT_CONFIG_KEY_0=credential.helper GIT_CONFIG_VALUE_0='' GIT_TERMINAL_PROMPT=0 npm test",
+      "counts": {
+        "tests": 484,
+        "pass": 437,
+        "fail": 0,
+        "cancelled": 0,
+        "skipped": 47,
+        "duration_ms": 607943.22838
+      },
+      "diskExhaustion": false
+    },
+    {
+      "file": "audit-results/hardening-2026-11-30/full-interrupted.log",
+      "sha256": "c60d21a5b166e3565c9dadce3def9ecf1cf144063a2f92f989eb29ab25b6c2f7",
+      "counts": {
+        "tests": 328,
+        "pass": 283,
+        "fail": 1,
+        "cancelled": 37,
+        "skipped": 7,
+        "duration_ms": 360576.458796
+      },
+      "diskExhaustion": false
+    },
+    {
+      "file": "audit-results/hardening-2026-11-30/identity-final.log",
+      "sha256": "e4e79e2a74f5351fa5a1c6af23142386e4be7829a4d99bea9740a300e3359700",
+      "command": "GIT_CONFIG_COUNT=1 GIT_CONFIG_KEY_0=credential.helper GIT_CONFIG_VALUE_0='' GIT_TERMINAL_PROMPT=0 node --test --test-concurrency=1 tests/storage-session-hardening.test.js tests/auth.test.js tests/capability.test.js",
+      "counts": {
+        "tests": 44,
+        "pass": 44,
+        "fail": 0,
+        "cancelled": 0,
+        "skipped": 0,
+        "duration_ms": 7623.681457
+      },
+      "diskExhaustion": false
+    },
+    {
+      "file": "audit-results/hardening-2026-11-30/integration.log",
+      "sha256": "b0ab598fd3696eb1d8b31d013e57d942be055c1e61aff8872ed668d7634f34fc",
+      "command": "SOURCE_TEST_DATABASE_URL='postgresql:///source_hardening_20261130?host=/tmp' GIT_CONFIG_COUNT=1 GIT_CONFIG_KEY_0=credential.helper GIT_CONFIG_VALUE_0='' GIT_TERMINAL_PROMPT=0 npm run test:integration",
+      "counts": {
+        "tests": 25,
+        "pass": 24,
+        "fail": 1,
+        "cancelled": 0,
+        "skipped": 0,
+        "duration_ms": 660986.473355
+      },
+      "diskExhaustion": true
+    },
+    {
+      "file": "audit-results/hardening-2026-11-30/lint-final.log",
+      "sha256": "160352a5404f6a45a243887eb29ecb92c69d57ff14fd7dc4ee9cb672852d13fb",
+      "command": "npm run lint",
+      "diskExhaustion": false
+    },
+    {
+      "file": "audit-results/hardening-2026-11-30/lint.log",
+      "sha256": "160352a5404f6a45a243887eb29ecb92c69d57ff14fd7dc4ee9cb672852d13fb",
+      "diskExhaustion": false
+    },
+    {
+      "file": "audit-results/hardening-2026-11-30/linux-final.log",
+      "sha256": "f8ef33d35629c8ee7a3da81e179373c479aef988003666a5e0443977e22deadd",
+      "command": "docker run --rm --name source-hardening-20261130-final --network none --mount type=bind,src=/Users/robertdevore/2026/Kujolang/kujo-repos/source,dst=/workspace,readonly -w /workspace node:26-alpine node --test tests/storage-session-hardening.test.js",
+      "counts": {
+        "tests": 17,
+        "pass": 17,
+        "fail": 0,
+        "cancelled": 0,
+        "skipped": 0,
+        "duration_ms": 13890.914251
+      },
+      "diskExhaustion": false
+    },
+    {
+      "file": "audit-results/hardening-2026-11-30/linux-focused.log",
+      "sha256": "fd83b848bf0e36510e7ae1c2d06cc72447d10c0e6fc9eb7b408d979b36a1918c",
+      "counts": {
+        "tests": 16,
+        "pass": 16,
+        "fail": 0,
+        "cancelled": 0,
+        "skipped": 0,
+        "duration_ms": 40999.914308
+      },
+      "diskExhaustion": false
+    },
+    {
+      "file": "audit-results/hardening-2026-11-30/linux-version.log",
+      "sha256": "d4b8a831ea4925f1c54be7746ec0b846cb04bbc35295b64ccdb2101bfcf5d70c",
+      "diskExhaustion": false
+    },
+    {
+      "file": "audit-results/hardening-2026-11-30/postgres-final.log",
+      "sha256": "b49fe717745c472f2e4b862b9c18d4c7acd1b2e41360514721c99d50719c2eb3",
+      "command": "SOURCE_TEST_DATABASE_URL='postgresql:///source_hardening_20261130?host=/tmp' GIT_CONFIG_COUNT=1 GIT_CONFIG_KEY_0=credential.helper GIT_CONFIG_VALUE_0='' GIT_TERMINAL_PROMPT=0 npm run test:postgres",
+      "counts": {
+        "tests": 37,
+        "pass": 37,
+        "fail": 0,
+        "cancelled": 0,
+        "skipped": 0,
+        "duration_ms": 372578.568067
+      },
+      "diskExhaustion": false
+    },
+    {
+      "file": "audit-results/hardening-2026-11-30/postgres-initial.log",
+      "sha256": "7e20108ca3e552326c3e3097a9fca6fdbb766f32153748b6f78caa79c50639f7",
+      "counts": {
+        "tests": 37,
+        "pass": 37,
+        "fail": 0,
+        "cancelled": 0,
+        "skipped": 0,
+        "duration_ms": 353568.477825
+      },
+      "diskExhaustion": false
+    },
+    {
+      "file": "audit-results/hardening-2026-11-30/probe.log",
+      "sha256": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855",
+      "diskExhaustion": false
+    },
+    {
+      "file": "audit-results/hardening-2026-11-30/regressions-after.log",
+      "sha256": "b127bd1431eb24a03db72c4dfe9beca226ca507c63cb743cb32054064e8262d2",
+      "counts": {
+        "tests": 16,
+        "pass": 16,
+        "fail": 0,
+        "cancelled": 0,
+        "skipped": 0,
+        "duration_ms": 9165.649716
+      },
+      "diskExhaustion": false
+    },
+    {
+      "file": "audit-results/hardening-2026-11-30/regressions-before.log",
+      "sha256": "35b15ff747d154ac9aa8a1d43ef8e0001e2783aea5fd477ccc42091dbd5ba52d",
+      "counts": {
+        "tests": 16,
+        "pass": 0,
+        "fail": 16,
+        "cancelled": 0,
+        "skipped": 0,
+        "duration_ms": 7663.395136
+      },
+      "diskExhaustion": false
+    },
+    {
+      "file": "audit-results/hardening-2026-11-30/regressions-final.log",
+      "sha256": "834ffc3996e0b9c71d8234c222946701f61968d9df5111e5b460a8136c826e00",
+      "counts": {
+        "tests": 17,
+        "pass": 17,
+        "fail": 0,
+        "cancelled": 0,
+        "skipped": 0,
+        "duration_ms": 3078.825051
+      },
+      "diskExhaustion": false
+    },
+    {
+      "file": "audit-results/hardening-2026-11-30/session-metadata-before.log",
+      "sha256": "3db3e54509e6c31a1394ae1e557aa662f331e6ce37da9233cd44cd42aa4e7fca",
+      "counts": {
+        "tests": 1,
+        "pass": 0,
+        "fail": 1,
+        "cancelled": 0,
+        "skipped": 0,
+        "duration_ms": 11892.53243
+      },
+      "diskExhaustion": false
+    },
+    {
+      "file": "audit-results/hardening-2026-11-30/session-metadata-final.log",
+      "sha256": "c8eecafed71082e1105e882842b4f14eec4c3efc38f31bd636d8a19a368f900e",
+      "command": "SOURCE_TEST_DATABASE_URL='postgresql:///source_hardening_20261130?host=/tmp' node --test tests/session-hardening-live.test.js",
+      "counts": {
+        "tests": 1,
+        "pass": 1,
+        "fail": 0,
+        "cancelled": 0,
+        "skipped": 0,
+        "duration_ms": 6400.416654
+      },
+      "diskExhaustion": false
+    },
+    {
+      "file": "audit-results/hardening-2026-11-30/session-pg-after.log",
+      "sha256": "bde9807cfea087b62b1d25541f41c6e58a5c38bc21d37bc90390dd5c99dea8ff",
+      "counts": {
+        "tests": 1,
+        "pass": 1,
+        "fail": 0,
+        "cancelled": 0,
+        "skipped": 0,
+        "duration_ms": 41417.410824
+      },
+      "diskExhaustion": false
+    },
+    {
+      "file": "audit-results/hardening-2026-11-30/session-pg-before.log",
+      "sha256": "a0189f26ffe8205b80b25793a4fe47abc7dc2604f562e88c886b874e42b0d309",
+      "diskExhaustion": false
+    },
+    {
+      "file": "audit-results/hardening-2026-11-30/sqlite-http-probe.log",
+      "sha256": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855",
+      "diskExhaustion": false
+    }
+  ],
+  "postFullSuiteDelta": {
+    "description": "Two Source session-return statements restore scope/grant ID; live test adds restored metadata and home redirect assertions. Verified by final 44-test identity suite and live PostgreSQL session test.",
+    "files": [
+      {
+        "file": "src/source.js",
+        "before": "8ddbcd78cca8f56b1a9121284dea7a2a21556daec19f7a4af1b50dce3a28d2c5",
+        "after": "b874ce69436342e93f6acde82d760c897c48adc1e046744aa7f6e649e3c0786a"
+      },
+      {
+        "file": "tests/session-hardening-live.test.js",
+        "before": "4d5af320149caeebbfa665f837eea95f9e78cd3739888405f6ed35ccd68bc982",
+        "after": "8b73a3b0a79433dcd8d8ff92d0977a3fd48f22bf39e06c5b8245260748cf5e6e"
+      }
+    ]
+  },
+  "probes": [
+    {
+      "command": "node docs/audits/evidence/hardening-2026-11-30/probe.mjs",
+      "status": "passed"
+    },
+    {
+      "command": "node docs/audits/evidence/hardening-2026-11-30/sqlite-http-probe.mjs",
+      "status": "passed"
+    }
+  ],
+  "cleanup": {
+    "database": "source_hardening_20261130",
+    "dropped": true,
+    "absenceQueryCount": 0,
+    "ownedFixtureDirectoriesRemoved": 125,
+    "reclaimedKiB": 24236,
+    "unrelatedPruning": false
+  },
+  "limitations": [
+    "Local mandatory integration gate: 24 pass, 1 disk-exhaustion failure; not an all-pass gate.",
+    "Full suite and PostgreSQL gate precede the final metadata-only correction; focused final tests cover it.",
+    "Container failover/browser and CI platform matrix not certified locally.",
+    "Legacy synchronous PostgreSQL transactions and JSON nontransactionality remain."
+  ],
+  "ci": {
+    "status": "pending push verification"
+  }
+}

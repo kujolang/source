@@ -1,0 +1,33 @@
+{
+  "baseline": "3385616da23fb4563a60ab06548bef2becdb782e",
+  "node": "v26.12.1",
+  "sqlite": {
+    "before": {
+      "persistedAfterFailedAudit": 1,
+      "rateRowsAfterEach1000Operations": [
+        2001,
+        2001
+      ]
+    },
+    "after": {
+      "persistedAfterFailedAudit": 0,
+      "rateRowsAfterEach1000Operations": [
+        1001,
+        1
+      ]
+    }
+  },
+  "evidence": {
+    "before": {
+      "requested": 1000,
+      "returned": 1000,
+      "peakPendingFixtureReads": 1000
+    },
+    "after": {
+      "requested": 1000,
+      "returned": 1000,
+      "peakPendingFixtureReads": 32
+    }
+  },
+  "limits": "Fault injection and work counts, not production latency or agent-capacity measurements."
+}

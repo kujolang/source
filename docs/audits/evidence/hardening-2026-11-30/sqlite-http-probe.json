@@ -1,0 +1,29 @@
+{
+  "concurrentHttpRequests": 20,
+  "statuses": [
+    303,
+    303,
+    303,
+    303,
+    303,
+    303,
+    303,
+    303,
+    303,
+    303,
+    303,
+    303,
+    303,
+    303,
+    303,
+    303,
+    303,
+    303,
+    303,
+    303
+  ],
+  "retainedWorks": 20,
+  "failedAuditAddedWorks": 0,
+  "overloadStatus": 503,
+  "scope": "Small local SQLite HTTP regression, not an agent-capacity benchmark."
+}

@@ -84,3 +84,16 @@ with a standard (e.g. JWT with a managed signing key) later.
 - `04-domain-object-model.md` — Principal/Capability fields.
 - `09-agent-protocol.md` — how agents obtain and use capabilities.
 - `12-threat-model.md` — stolen capability, replay, escalation.
+
+## Session expiry and revocation
+
+Capability and human-session expiry must be a valid stored date strictly after
+now. Missing, malformed and exact-boundary expiry fail closed. Valid grant
+formats and action semantics are unchanged.
+
+Human logout revokes the session-issued capability as well as its cookie/session
+record, so the same credential cannot remain usable as a bearer token. Async
+revocation is atomic on PostgreSQL and SQLite. The JSON store retains its
+existing nontransactional limitation. Session capability issuance, work creation,
+and membership changes group their writes with audit entries on transactional
+backends; audit failure rolls back database changes.
