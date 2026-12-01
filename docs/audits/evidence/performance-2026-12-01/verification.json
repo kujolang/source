@@ -1,0 +1,69 @@
+{
+  "codeCommit": "96f26c168507cc88be256ae5c2a573b165344f7f",
+  "startingCommit": "5360fbd73659991b9f2e5975be365aa8b06c5ded",
+  "checks": {
+    "baseline": {
+      "status": "passed",
+      "sha256": "ddfa63361af5b2b0d7823389634918cedb795b7d99893be00c3cff3c6a483ba9",
+      "stats": {
+        "tests": 484,
+        "pass": 437,
+        "fail": 0,
+        "cancelled": 0,
+        "skipped": 47,
+        "duration_ms": 567433.987227
+      }
+    },
+    "final": {
+      "status": "passed",
+      "sha256": "540a9f4b7668685198d892723776ae8d184a441eeb56a9ba3c68529a065168b0",
+      "stats": {
+        "tests": 491,
+        "pass": 444,
+        "fail": 0,
+        "cancelled": 0,
+        "skipped": 47,
+        "duration_ms": 435538.628858
+      }
+    },
+    "focused": {
+      "status": "passed",
+      "sha256": "da2304efebbbf6ae012ed7511b702ec207a6c1f6c14f39aa753af37655b641c4",
+      "stats": {
+        "tests": 29,
+        "pass": 29,
+        "fail": 0,
+        "cancelled": 0,
+        "skipped": 0,
+        "duration_ms": 2661.944023
+      }
+    },
+    "lint": {
+      "status": "passed",
+      "sha256": "dd038883181bd58809c138f91e6b7ebcdb74f929bbf5b67fd2a04a8a899784c0",
+      "stats": {}
+    },
+    "cloudflare": {
+      "status": "passed",
+      "sha256": "8771de1ddeb9dc19726cebd13bb6147481f3b6c903125ea88dfc36a6b83ce80f",
+      "stats": {
+        "tests": 6,
+        "pass": 6,
+        "fail": 0,
+        "cancelled": 0,
+        "skipped": 0,
+        "duration_ms": 632.123301
+      }
+    },
+    "audit": {
+      "status": "passed",
+      "sha256": "27f25c80936b860c29523c446ef4d6c6759eace22d1b06b656e7070de8348b1f",
+      "stats": {}
+    }
+  },
+  "limits": [
+    "No new agent capacity test",
+    "Live PostgreSQL/integration/container gates not run locally",
+    "Shared-host component timing only"
+  ]
+}

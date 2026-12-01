@@ -1,0 +1,62 @@
+{
+  "node": "v26.12.1",
+  "sqlite": [
+    {
+      "ms": 79.69854999999995,
+      "prepares": 1000,
+      "admissions": 1000,
+      "rows": 1000,
+      "sum": 499500
+    },
+    {
+      "ms": 84.82044200000007,
+      "prepares": 1000,
+      "admissions": 1000,
+      "rows": 1000,
+      "sum": 499500
+    },
+    {
+      "ms": 124.40268000000003,
+      "prepares": 1000,
+      "admissions": 1000,
+      "rows": 1000,
+      "sum": 499500
+    },
+    {
+      "ms": 99.59166800000003,
+      "prepares": 1000,
+      "admissions": 1000,
+      "rows": 1000,
+      "sum": 499500
+    },
+    {
+      "ms": 137.5973399999998,
+      "prepares": 1000,
+      "admissions": 1000,
+      "rows": 1000,
+      "sum": 499500
+    },
+    {
+      "ms": 334.834331,
+      "prepares": 1000,
+      "admissions": 1000,
+      "rows": 1000,
+      "sum": 499500
+    },
+    {
+      "ms": 112.2400459999999,
+      "prepares": 1000,
+      "admissions": 1000,
+      "rows": 1000,
+      "sum": 499500
+    }
+  ],
+  "web": {
+    "peak": 1000,
+    "cards": 1000
+  },
+  "decisions": {
+    "peak": 1000,
+    "count": 1000
+  }
+}
