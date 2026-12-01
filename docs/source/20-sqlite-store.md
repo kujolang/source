@@ -189,3 +189,19 @@ Follow the supported versions in `package.json`: Node 22.23.4+, 24.22.1+
 - `decisions/0002-storage-json.md` — the original JSON hypothesis; this phase
   validates its reversibility.
 - `16-mvp-results.md` — item 5 of the next-phase list.
+
+## Bounded read hydration
+
+SQLite implements `readJsonManyAsync(paths)` with one query and one connection
+admission for up to 1,000 paths. It returns `{ path, json }` rows in caller order,
+deduplicates requested paths, and omits missing records. Paths must be nonempty
+strings of at most 1,000 characters. Service callers use `readJsonBatch` to split
+larger inventories and restore missing values and duplicates where required.
+Bulk reads obey the same transaction ownership and expired-context checks as
+single reads; they do not cache records across mutations.
+
+Organization/project directory listing performs direct-name extraction,
+deduplication, UTF-16 ordering, cursor filtering and pagination in SQLite.
+This bounds returned rows for a page, but still scans matching descendants;
+it is not a constant-time directory index. Unlimited listings remain unlimited.
+The performance regression tests are in `tests/performance-hydration.test.js`.

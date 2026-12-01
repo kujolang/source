@@ -1,3 +1,5 @@
+import { mapConcurrent } from './concurrency.js';
+
 // Source — SiteKit-backed human-facing HTML views.
 //
 // The frontend is not the primary innovation. These views are enough for a
@@ -143,7 +145,7 @@ export async function renderProjectAsync(src, orgId, projectId) {
     src.listChangesAsync(orgId, projectId, { limit: 1_000 }),
     src.listWorkflowsAsync(orgId, projectId, { limit: 1000 }),
   ]);
-  const repositories = await Promise.all((p.repositories || []).map((id) => src.getRepositoryAsync(orgId, projectId, id)));
+  const repositories = await mapConcurrent(p.repositories || [], 32, (id) => src.getRepositoryAsync(orgId, projectId, id));
   const repoCards = repositories.filter(Boolean).map((repo) => `<article class="sk-card source-repo-card"><div class="source-repo-card__top"><div><p class="source-eyebrow">Repository</p><h3><a href="/o/${esc(orgId)}/p/${esc(projectId)}/r/${esc(repo.id)}/tree/${encodeURIComponent(repo.defaultBranch)}">${esc(repo.name)}</a></h3></div><span class="sk-badge">${icon('lock')}${esc(repo.visibility)}</span></div><p class="sk-muted">${icon('branch')} Default branch <code>${esc(repo.defaultBranch)}</code></p><code class="source-clone-url">/git/${esc(orgId)}/${esc(projectId)}/${esc(repo.id)}.git</code><div class="sk-cluster source-card-actions"><a class="sk-button" href="/o/${esc(orgId)}/p/${esc(projectId)}/r/${esc(repo.id)}/tree/${encodeURIComponent(repo.defaultBranch)}">${icon('folder')} Browse files</a><a class="sk-button" data-variant="secondary" href="/o/${esc(orgId)}/p/${esc(projectId)}/r/${esc(repo.id)}/settings">${icon('settings')} Settings</a></div></article>`).join('');
   const workRows = work.slice(0, 8).map((w) => `<tr><td><a href="/o/${esc(orgId)}/p/${esc(projectId)}/w/${esc(w.id)}"><code>${esc(w.id)}</code></a></td><td>${esc(w.intent)}</td><td><span class="sk-badge">${esc(w.status)}</span></td></tr>`).join('');
   const changeRows = changes.slice(0, 8).map((c) => `<tr><td><a href="/o/${esc(orgId)}/p/${esc(projectId)}/c/${esc(c.id)}"><code>${esc(c.id)}</code></a></td><td>${esc(c.workId)}</td><td><span class="sk-badge">${esc(c.decisionState)}</span></td></tr>`).join('');

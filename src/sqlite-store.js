@@ -85,6 +85,22 @@ export class SqliteStore {
     return row ? JSON.parse(row.json) : null;
   }
 
+  // One bounded query and connection admission for a hydration batch. Keep
+  // caller order and omit missing records, matching the PostgreSQL contract.
+  async readJsonManyAsync(relPaths) {
+    if (!Array.isArray(relPaths) || relPaths.length > 1000) throw new Error('bulk record read must contain 0-1000 paths');
+    const paths = [...new Set(relPaths.map((relPath) => {
+      if (typeof relPath !== 'string' || !relPath || relPath.length > 1000) throw new Error('record path is invalid');
+      return relPath;
+    }))];
+    if (!paths.length) return [];
+    return this._withConnection(() => this.db.prepare(`
+      SELECT records.path, records.json FROM json_each(?) AS requested
+      JOIN records ON records.path = requested.value
+      ORDER BY CAST(requested.key AS INTEGER)
+    `).all(JSON.stringify(paths)).map((row) => ({ path: row.path, json: JSON.parse(row.json) })));
+  }
+
   writeJson(relPath, obj) {
     this.db
       .prepare('INSERT INTO records (path, json) VALUES (?, ?) ON CONFLICT(path) DO UPDATE SET json = excluded.json')
@@ -107,22 +123,20 @@ export class SqliteStore {
         .all([...prefix].length + 1, [...prefix].length, prefix, `${normalized}0`, [...prefix].length + 1, ...(cursor ? [prefix + cursor] : []));
       return rows.map((row) => row.name).filter(Boolean);
     }
-    const rows = this.db.prepare('SELECT path FROM records WHERE path >= ? AND path < ?').all(prefix, `${prefix.slice(0, -1)}0`);
-    const names = rows
-      .map((r) => {
-        const rest = r.path.slice(prefix.length);
-        if (rest.includes('/')) {
-          if (!includeDirs) return null;
-          return rest.split('/')[0];
-        }
-        return rest.endsWith('.json') ? rest.slice(0, -'.json'.length) : null;
-      })
-      .filter(Boolean);
-    let out = [...new Set(names)].sort().filter((name) => !cursor || name > cursor);
-    if (Number.isInteger(limit) && limit > 0) {
-      out = out.slice(0, Math.min(limit, 1001));
-    }
-    return out;
+    // Project/organization pages need direct names, not every descendant path
+    // materialized in JavaScript. Deduplicate and page inside SQLite.
+    const rows = this.db.prepare(`WITH children AS (
+      SELECT substr(path, ?) AS rest FROM records WHERE path >= ? AND path < ?
+    ), names AS (
+      SELECT DISTINCT CASE WHEN instr(rest, '/') > 0 THEN substr(rest, 1, instr(rest, '/') - 1)
+        WHEN substr(rest, -5) = '.json' THEN substr(rest, 1, length(rest) - 5) END AS name
+      FROM children
+    ) SELECT name FROM names WHERE name IS NOT NULL AND name != ''
+      ${cursor ? "AND source_name_key(COALESCE(name, '')) > source_name_key(?)" : ''}
+      ORDER BY source_name_key(COALESCE(name, ''))
+      ${Number.isInteger(limit) && limit > 0 ? `LIMIT ${Math.min(limit, 1001)}` : ''}`)
+      .all([...prefix].length + 1, prefix, `${prefix.slice(0, -1)}0`, ...(cursor ? [cursor] : []));
+    return rows.map((row) => row.name);
   }
 
   getCapabilityByCredential(credential) {

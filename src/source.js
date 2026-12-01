@@ -1319,11 +1319,7 @@ export class Source {
     if (!Array.isArray(decisionIds) || decisionIds.length > MAX_CHANGE_DECISIONS) throw new Error('change decisions exceed the bounded read limit');
     const uniqueIds = [...new Set(decisionIds)];
     const rel = `${this._projectRel(orgId, projectId)}/decisions`;
-    if (typeof this.store.readJsonManyAsync === 'function') {
-      const rows = await this.store.readJsonManyAsync(uniqueIds.map((id) => `${rel}/${id}.json`));
-      return rows.map((row) => row.json).filter(Boolean);
-    }
-    return Promise.all(uniqueIds.map((id) => this.getDecisionAsync(orgId, projectId, id))).then((items) => items.filter(Boolean));
+    return (await readJsonBatch(this.store, uniqueIds.map((id) => `${rel}/${id}.json`))).filter(Boolean);
   }
 
   // --- canonical state update (on accept) -------------------------------
