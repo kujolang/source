@@ -84,8 +84,11 @@ for (const mode of ['failed', 'leaked', 'truncated']) test(`Workcell ${mode} lif
 
 test('Workcell cancellation uses the control file and never returns passing evidence', async (t) => {
   const f = await fixture(t); const controller = new AbortController();
-  f.onRun(async (cancel) => { controller.abort(new Error('cancelled')); await new Promise((resolve) => setImmediate(resolve)); assert.equal(await readFile(cancel, 'utf8'), 'cancel\n'); });
+  let cancelPath;
+  f.onRun(async (cancel) => { cancelPath = cancel; controller.abort(new Error('cancelled')); });
   await assert.rejects(() => f.executor.execute({ ...f.input, signal: controller.signal }), /cancelled/);
+  // execute drains cancellation I/O before rejecting; one event-loop turn does not.
+  assert.equal(await readFile(cancelPath, 'utf8'), 'cancel\n');
   assert.equal(f.executor.slots.active, 0);
 });
 
