@@ -112,7 +112,7 @@ export function gitHttpBackend({
     let outputBytes = 0;
     let stderrBytes = 0;
     let onInputData;
-    let headerBuffer = Buffer.alloc(0);
+    let headerTail = Buffer.alloc(0);
     let streamed = false;
     let settled = false;
     let inputBytes = 0;
@@ -152,18 +152,22 @@ export function gitHttpBackend({
     timeout = setTimeout(() => fail(new Error('Git request timed out')), Math.max(1, timeoutMs));
     timeout.unref?.();
 
-    const emitHeadersAndBody = (chunk) => {
-      const crlf = chunk.indexOf('\r\n\r\n');
-      const lf = chunk.indexOf('\n\n');
-      let bodyStart;
-      if (crlf >= 0 && (lf < 0 || crlf <= lf)) bodyStart = crlf + 4;
-      else if (lf >= 0) bodyStart = lf + 2;
-      else return false;
-      const parsed = parseCgiResponse(chunk);
+    const containsHeaderEnd = (chunk) => chunk.includes('\r\n\r\n') || chunk.includes('\n\n');
+    const consumeHeaders = (chunk) => {
+      // Retain only the suffix that could begin a split separator. Copy and
+      // parse the complete header exactly once, when its terminator arrives.
+      stdout.push(chunk);
+      const boundary = Buffer.concat([headerTail, chunk.subarray(0, 3)]);
+      if (!containsHeaderEnd(boundary) && !containsHeaderEnd(chunk)) {
+        headerTail = (chunk.length >= 3 ? chunk : boundary).subarray(-3);
+        return;
+      }
+      const parsed = parseCgiResponse(Buffer.concat(stdout, outputBytes));
+      stdout.length = 0;
+      headerTail = Buffer.alloc(0);
       stream.onHeaders?.(parsed);
       streamed = true;
-      if (chunk.length > bodyStart) emitBody(chunk.subarray(bodyStart));
-      return true;
+      emitBody(parsed.body);
     };
 
     child.stdout.on('data', (c) => {
@@ -177,13 +181,8 @@ export function gitHttpBackend({
         stdout.push(c);
         return;
       }
-      if (!streamed) {
-        headerBuffer = Buffer.concat([headerBuffer, c]);
-        if (!emitHeadersAndBody(headerBuffer)) return;
-        headerBuffer = Buffer.alloc(0);
-        return;
-      }
-      emitBody(c);
+      if (!streamed) consumeHeaders(c);
+      else emitBody(c);
     });
     child.stderr.on('data', (c) => {
       if (settled) return;
@@ -199,8 +198,8 @@ export function gitHttpBackend({
       cleanup();
       const errorText = Buffer.concat(stderr).toString('utf8');
       if (stream) {
-        if (!streamed && headerBuffer.length) {
-          const parsed = parseCgiResponse(headerBuffer);
+        if (!streamed && stdout.length) {
+          const parsed = parseCgiResponse(Buffer.concat(stdout, outputBytes));
           stream.onHeaders?.(parsed);
           if (parsed.body.length) emitBody(parsed.body);
         }
