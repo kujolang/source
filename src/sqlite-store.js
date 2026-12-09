@@ -78,7 +78,12 @@ export class SqliteStore {
   // directory. Mirrors the JSON store's readdir of a directory.
   listJson(dirRel, { cursor, limit, includeDirs = false } = {}) {
     const prefix = dirRel.endsWith('/') ? dirRel : `${dirRel}/`;
-    const rows = this.db.prepare('SELECT path FROM records WHERE substr(path, 1, length(?)) = ?').all(prefix, prefix);
+    // The binary successor of a prefix ending in '/' ends in '0'. Anchor the
+    // scan to that range so SQLite can seek on the records.path primary key.
+    const prefixEnd = prefix.slice(0, -1) + '0';
+    const rows = this.db.prepare(
+      'SELECT path FROM records WHERE path >= ? AND path < ? AND substr(path, 1, length(?)) = ?',
+    ).all(prefix, prefixEnd, prefix, prefix);
     const names = rows
       .map((r) => {
         const rest = r.path.slice(prefix.length);
