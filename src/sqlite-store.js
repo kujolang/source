@@ -22,6 +22,8 @@ function sleepSync(milliseconds) {
   Atomics.wait(signal, 0, 0, milliseconds);
 }
 
+const upsertRecord = 'INSERT INTO records (path, json) VALUES (?, ?) ON CONFLICT(path) DO UPDATE SET json = excluded.json';
+
 export class SqliteStore {
   constructor(root, { maxPending = 256 } = {}) {
     if (!Number.isSafeInteger(maxPending) || maxPending < 0 || maxPending > 10000) throw new Error('SQLite maxPending must be an integer from 0 to 10000');
@@ -101,10 +103,43 @@ export class SqliteStore {
     `).all(JSON.stringify(paths)).map((row) => ({ path: row.path, json: JSON.parse(row.json) })));
   }
 
+  async findRepositoryAsync(orgId, projectId, repoRef) {
+    if (typeof repoRef !== 'string') return null;
+    const project = `orgs/${orgId}/projects/${projectId}`;
+    // The project inventory is authoritative, including its order when a
+    // name is duplicated or collides with a later repository's ID.
+    return this._withConnection(() => {
+      const row = this.db.prepare(`
+        SELECT repo.json FROM records AS project
+        CROSS JOIN json_each(project.json, '$.repositories') AS member
+        CROSS JOIN records AS repo
+        WHERE project.path = ?
+          AND repo.path = ? || member.value || '.json'
+          AND (json_extract(repo.json, '$.id') = ? OR json_extract(repo.json, '$.name') = ?)
+        ORDER BY member.key LIMIT 1
+      `).get(`${project}/project.json`, `${project}/repos/`, repoRef, repoRef);
+      return row ? JSON.parse(row.json) : null;
+    });
+  }
+
   writeJson(relPath, obj) {
-    this.db
-      .prepare('INSERT INTO records (path, json) VALUES (?, ?) ON CONFLICT(path) DO UPDATE SET json = excluded.json')
-      .run(relPath, JSON.stringify(obj, null, 2));
+    this.db.prepare(upsertRecord).run(relPath, JSON.stringify(obj, null, 2));
+  }
+
+  async writeJsonManyAsync(entries) {
+    if (!Array.isArray(entries) || entries.length < 1 || entries.length > 1000) {
+      throw new Error('bulk record write must contain 1-1000 entries');
+    }
+    for (const entry of entries) {
+      if (!entry || typeof entry.relPath !== 'string' || !entry.relPath || entry.relPath.length > 1000) {
+        throw new Error('record path is invalid');
+      }
+    }
+    return this.transactionAsync(() => {
+      const stmt = this.db.prepare(upsertRecord);
+      // Execute in caller order so repeated paths keep the last value.
+      for (const { relPath, obj } of entries) stmt.run(relPath, JSON.stringify(obj, null, 2));
+    });
   }
 
   // List the direct children (record ids, without ".json") of a logical

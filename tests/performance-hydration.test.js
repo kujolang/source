@@ -59,7 +59,14 @@ test('decision hydration bounds fallback reads, keeps order and deduplicates IDs
 test('project rendering bounds reads and preserves all repository cards and order', async () => {
   let active = 0, peak = 0;
   const ids = Array.from({ length: 1000 }, (_, i) => `R${i}`);
-  const src = { getProjectAsync: async () => ({ id: 'P1', name: 'p', repositories: ids }), listWorkAsync: async () => [], listChangesAsync: async () => [], listWorkflowsAsync: async () => [], getRepositoryAsync: async (o, p, id) => { peak = Math.max(peak, ++active); await turn(); active--; return { id, name: id, defaultBranch: 'main', visibility: 'private' }; } };
+  const src = new Source('/unused', { store: {} });
+  Object.assign(src, {
+    getProjectAsync: async () => ({ id: 'P1', name: 'p', repositories: ids }),
+    listWorkAsync: async () => [],
+    listChangesAsync: async () => [],
+    listWorkflowsAsync: async () => [],
+    getRepositoryAsync: async (o, p, id) => { peak = Math.max(peak, ++active); await turn(); active--; return { id, name: id, defaultBranch: 'main', visibility: 'private' }; },
+  });
   const html = await renderProjectAsync(src, 'O1', 'P1');
   assert.equal(peak, 32); assert.equal(active, 0);
   assert.equal((html.match(/source-repo-card__top/g) || []).length, 1000);
@@ -67,7 +74,14 @@ test('project rendering bounds reads and preserves all repository cards and orde
 });
 test('project rendering drains admitted reads before propagating a failure', async () => {
   let active = 0;
-  const src = { getProjectAsync: async () => ({ repositories: Array.from({ length: 1000 }, (_, i) => i) }), listWorkAsync: async () => [], listChangesAsync: async () => [], listWorkflowsAsync: async () => [], getRepositoryAsync: async (o, p, id) => { active++; try { await turn(); if (id === 0) throw Error('read fault'); return null; } finally { active--; } } };
+  const src = new Source('/unused', { store: {} });
+  Object.assign(src, {
+    getProjectAsync: async () => ({ repositories: Array.from({ length: 1000 }, (_, i) => i) }),
+    listWorkAsync: async () => [],
+    listChangesAsync: async () => [],
+    listWorkflowsAsync: async () => [],
+    getRepositoryAsync: async (o, p, id) => { active++; try { await turn(); if (id === 0) throw Error('read fault'); return null; } finally { active--; } },
+  });
   await assert.rejects(renderProjectAsync(src, 'O1', 'P1'), /read fault/); assert.equal(active, 0);
 });
 
@@ -84,4 +98,72 @@ test('SQLite directory pages match legacy direct-child names and UTF-16 cursor o
   for (const dir of ['orgs', 'orgs/', '世界', 'absent']) for (const cursor of [undefined, 'O1', '😀', '\ue000']) for (const limit of [undefined, 1, 2, 10000, 0]) {
     assert.deepEqual(store.listJson(dir, { includeDirs: true, cursor, limit }), reference(dir, { cursor, limit }));
   }
+});
+
+test('SQLite repository resolution preserves inventory order, isolation and relocated paths', async t => {
+  const store = fixture(t);
+  const src = new Source(store.root, { store, gitRoot: '/current-root' });
+  const project = 'orgs/O1/projects/P1';
+  store.transaction(() => {
+    store.writeJson(`${project}/project.json`, { repositories: ['missing', 'R2', 'R1', 'R3'] });
+    store.writeJson(`${project}/repos/R2.json`, { id: 'R2', name: 'R1', barePath: '/old-root' });
+    store.writeJson(`${project}/repos/R1.json`, { id: 'R1', name: 'shared' });
+    store.writeJson(`${project}/repos/R3.json`, { id: 'R3', name: 'shared' });
+    store.writeJson(`${project}/repos/R4.json`, { id: 'R4', name: 'orphan' });
+    store.writeJson('orgs/O2/projects/P1/project.json', { repositories: ['R1'] });
+    store.writeJson('orgs/O2/projects/P1/repos/R1.json', { id: 'R1', name: 'other' });
+  });
+  store.readJsonManyAsync = () => { throw Error('lookup must return only the matched record'); };
+  for (const ref of ['R1', 'R2', 'shared', 'orphan', 'other', 'missing', "quote'name"]) {
+    assert.deepEqual(await src.resolveRepositoryAsync('O1', 'P1', ref), src.resolveRepository('O1', 'P1', ref));
+  }
+  assert.equal((await src.resolveRepositoryAsync('O1', 'P1', 'R1')).barePath, '/current-root/orgs/O1/projects/P1/repos/R2.git');
+  assert.equal(await src.resolveRepositoryAsync('O1', 'absent', 'R1'), null);
+});
+
+test('project renderer uses bounded native batches while retaining all repository cards', async t => {
+  const store = fixture(t);
+  const src = new Source(store.root, { store });
+  const project = 'orgs/O1/projects/P1';
+  const ids = Array.from({ length: 2_005 }, (_, i) => `R${i}`);
+  store.transaction(() => {
+    store.writeJson(`${project}/project.json`, { id: 'P1', name: 'Project', repositories: [...ids, 'missing'] });
+    for (const id of ids) store.writeJson(`${project}/repos/${id}.json`, { id, name: id, defaultBranch: 'main' });
+  });
+  const read = store.readJsonManyAsync.bind(store);
+  const batches = [];
+  store.readJsonManyAsync = paths => {
+    if (paths.length) batches.push(paths.length);
+    return read(paths);
+  };
+  const html = await renderProjectAsync(src, 'O1', 'P1');
+  assert.deepEqual(batches, [1_000, 1_000, 6]);
+  assert.equal((html.match(/source-repo-card__top/g) || []).length, ids.length);
+  assert.ok(html.indexOf('>R999</a>') < html.indexOf('>R1000</a>'));
+  assert.ok(html.indexOf('>R1000</a>') < html.indexOf('>R2004</a>'));
+});
+
+test('SQLite bulk writes reuse one statement, respect order and roll back partial work', async t => {
+  const store = fixture(t);
+  const prepare = store.db.prepare.bind(store.db);
+  let writes = 0;
+  store.db.prepare = sql => {
+    if (sql.startsWith('INSERT INTO records')) writes++;
+    return prepare(sql);
+  };
+  const row = (relPath, obj) => ({ relPath, obj });
+  await store.writeJsonManyAsync([row('a.json', { n: 1 }), row('a.json', { n: 2 }), row('b.json', { n: 3 })]);
+  assert.equal(writes, 1);
+  assert.deepEqual(store.readJson('a.json'), { n: 2 });
+  await assert.rejects(store.writeJsonManyAsync([row('a.json', { n: 4 }), row('c.json', 1n)]), TypeError);
+  assert.deepEqual(store.readJson('a.json'), { n: 2 });
+  assert.equal(store.readJson('c.json'), null);
+  await assert.rejects(store.transactionAsync(async () => {
+    await store.writeJsonManyAsync([row('b.json', { n: 5 })]);
+    assert.deepEqual(await store.readJsonAsync('b.json'), { n: 5 });
+    throw Error('outer rollback');
+  }), /outer rollback/);
+  assert.deepEqual(store.readJson('b.json'), { n: 3 });
+  await assert.rejects(store.writeJsonManyAsync([]), /1-1000/);
+  await assert.rejects(store.writeJsonManyAsync([row('', {})]), /record path/);
 });

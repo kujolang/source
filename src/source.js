@@ -394,6 +394,15 @@ export class Source {
     return this._repositoryAtRoot(orgId, projectId, repo);
   }
 
+  async getRepositoriesAsync(orgId, projectId, repoIds) {
+    if (typeof this.store.readJsonManyAsync !== 'function') {
+      return mapConcurrent(repoIds, 32, (id) => this.getRepositoryAsync(orgId, projectId, id));
+    }
+    const rel = `${this._projectRel(orgId, projectId)}/repos`;
+    const rows = await readJsonBatch(this.store, repoIds.map((id) => `${rel}/${id}.json`));
+    return rows.map((repo) => this._repositoryAtRoot(orgId, projectId, repo));
+  }
+
   async updateRepositoryAsync({ orgId, projectId, repoId, name, defaultBranch }) {
     return this._projectMutationAsync(orgId, projectId, async () => {
       const repo = await this.getRepositoryAsync(orgId, projectId, repoId);
@@ -434,6 +443,11 @@ export class Source {
 
   async gitRepoAsync(orgId, projectId, repoId) {
     return this._gitRepoFor(await this.getRepositoryAsync(orgId, projectId, repoId), repoId);
+  }
+
+  async getRepositoryGitAsync(orgId, projectId, repoId) {
+    const repo = await this.getRepositoryAsync(orgId, projectId, repoId);
+    return repo ? { repo, git: this._gitRepoFor(repo, repoId) } : null;
   }
 
   _gitRepoFor(repo, repoId) {

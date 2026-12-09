@@ -1,4 +1,3 @@
-import { mapConcurrent } from './concurrency.js';
 
 // Source — SiteKit-backed human-facing HTML views.
 //
@@ -145,7 +144,7 @@ export async function renderProjectAsync(src, orgId, projectId) {
     src.listChangesAsync(orgId, projectId, { limit: 1_000 }),
     src.listWorkflowsAsync(orgId, projectId, { limit: 1000 }),
   ]);
-  const repositories = await mapConcurrent(p.repositories || [], 32, (id) => src.getRepositoryAsync(orgId, projectId, id));
+  const repositories = await src.getRepositoriesAsync(orgId, projectId, p.repositories || []);
   const repoCards = repositories.filter(Boolean).map((repo) => `<article class="sk-card source-repo-card"><div class="source-repo-card__top"><div><p class="source-eyebrow">Repository</p><h3><a href="/o/${esc(orgId)}/p/${esc(projectId)}/r/${esc(repo.id)}/tree/${encodeURIComponent(repo.defaultBranch)}">${esc(repo.name)}</a></h3></div><span class="sk-badge">${icon('lock')}${esc(repo.visibility)}</span></div><p class="sk-muted">${icon('branch')} Default branch <code>${esc(repo.defaultBranch)}</code></p><code class="source-clone-url">/git/${esc(orgId)}/${esc(projectId)}/${esc(repo.id)}.git</code><div class="sk-cluster source-card-actions"><a class="sk-button" href="/o/${esc(orgId)}/p/${esc(projectId)}/r/${esc(repo.id)}/tree/${encodeURIComponent(repo.defaultBranch)}">${icon('folder')} Browse files</a><a class="sk-button" data-variant="secondary" href="/o/${esc(orgId)}/p/${esc(projectId)}/r/${esc(repo.id)}/settings">${icon('settings')} Settings</a></div></article>`).join('');
   const workRows = work.slice(0, 8).map((w) => `<tr><td><a href="/o/${esc(orgId)}/p/${esc(projectId)}/w/${esc(w.id)}"><code>${esc(w.id)}</code></a></td><td>${esc(w.intent)}</td><td><span class="sk-badge">${esc(w.status)}</span></td></tr>`).join('');
   const changeRows = changes.slice(0, 8).map((c) => `<tr><td><a href="/o/${esc(orgId)}/p/${esc(projectId)}/c/${esc(c.id)}"><code>${esc(c.id)}</code></a></td><td>${esc(c.workId)}</td><td><span class="sk-badge">${esc(c.decisionState)}</span></td></tr>`).join('');
@@ -239,9 +238,9 @@ export function managementPage(title, body, orgId, projectId) {
 }
 
 export async function renderRepositoryAsync(src, orgId, projectId, repoId, ref = 'HEAD', directory = '', origin = '') {
-  const repo = await src.getRepositoryAsync(orgId, projectId, repoId);
-  if (!repo) return managementPage('Not found', '<h1>Repository not found</h1>', orgId, projectId);
-  const git = src.gitRepo(orgId, projectId, repoId);
+  const repository = await src.getRepositoryGitAsync(orgId, projectId, repoId);
+  if (!repository) return managementPage('Not found', '<h1>Repository not found</h1>', orgId, projectId);
+  const { git, repo } = repository;
   const [branches, commits, entries, tip] = await Promise.all([
     git.listBranchesAsync(),
     git.listCommitsAsync(ref),
@@ -272,9 +271,10 @@ ${directory ? `<p><a href="/o/${esc(orgId)}/p/${esc(projectId)}/r/${esc(repoId)}
 }
 
 export async function renderCommitAsync(src, orgId, projectId, repoId, hash) {
-  const repo = await src.getRepositoryAsync(orgId, projectId, repoId);
-  if (!repo) return managementPage('Not found', '<h1>Repository not found</h1>', orgId, projectId);
-  const diff = await src.gitRepo(orgId, projectId, repoId).commitDiffAsync(hash);
+  const repository = await src.getRepositoryGitAsync(orgId, projectId, repoId);
+  if (!repository) return managementPage('Not found', '<h1>Repository not found</h1>', orgId, projectId);
+  const { git, repo } = repository;
+  const diff = await git.commitDiffAsync(hash);
   return managementPage(`Commit ${hash.slice(0, 12)}`, `<h1>Commit <code>${esc(hash.slice(0, 12))}</code></h1><p><a href="/o/${esc(orgId)}/p/${esc(projectId)}/r/${esc(repoId)}/tree/${encodeURIComponent(repo.defaultBranch)}">← repository</a></p><pre>${esc(diff || 'Commit not found')}</pre>`, orgId, projectId);
 }
 
@@ -365,9 +365,10 @@ function sourceCodeViewer(source) {
 }
 
 export async function renderBlobAsync(src, orgId, projectId, repoId, ref, filePath) {
-  const repo = await src.getRepositoryAsync(orgId, projectId, repoId);
-  if (!repo) return managementPage('Not found', '<h1>Repository not found</h1>', orgId, projectId);
-  const content = await src.gitRepo(orgId, projectId, repoId).showFileAsync(ref, filePath).catch(() => null);
+  const repository = await src.getRepositoryGitAsync(orgId, projectId, repoId);
+  if (!repository) return managementPage('Not found', '<h1>Repository not found</h1>', orgId, projectId);
+  const { git } = repository;
+  const content = await git.showFileAsync(ref, filePath).catch(() => null);
   if (content == null) return managementPage('Not found', '<h1>File not found</h1>', orgId, projectId);
   const directory = filePath.split('/').slice(0, -1).join('/');
   const treeUrl = `/o/${esc(orgId)}/p/${esc(projectId)}/r/${esc(repoId)}/tree/${encodeURIComponent(ref)}${directory ? `/${directory.split('/').map(encodeURIComponent).join('/')}` : ''}`;

@@ -5,7 +5,7 @@ import { freshSource, seedRepo } from './helpers.js';
 
 test('local management UI covers repositories, workflows, runs, and settings', async () => {
   const { src, org, project } = freshSource();
-  const { repo } = seedRepo(src, org.id, project.id);
+  const { repo, head } = seedRepo(src, org.id, project.id);
   const capability = src.capabilities.issue({
     principalId: 'U1',
     scope: { org: org.id, project: project.id },
@@ -54,6 +54,12 @@ test('local management UI covers repositories, workflows, runs, and settings', a
     assert.equal(workResponse.status, 303);
     assert.match(workResponse.headers.get('location'), /\/w\/W1$/);
 
+    const read = src.store.readJson.bind(src.store);
+    src.store.readJson = (relPath) => {
+      assert.notEqual(relPath, `orgs/${org.id}/projects/${project.id}/repos/${repo.id}.json`, 'Git views must use async metadata');
+      return read(relPath);
+    };
+
     const repoPage = await fetch(`${base}/o/${org.id}/p/${project.id}/r/${repo.id}/tree/main`, { headers });
     assert.equal(repoPage.status, 200);
     const repoHtml = await repoPage.text();
@@ -71,6 +77,10 @@ test('local management UI covers repositories, workflows, runs, and settings', a
     assert.match(readmeHtml, /source-file-page/);
     assert.match(readmeHtml, /source-readme-content/);
     assert.match(readmeHtml, /View source/);
+
+    const commitPage = await fetch(`${base}/o/${org.id}/p/${project.id}/r/${repo.id}/commit/${head}`, { headers });
+    assert.equal(commitPage.status, 200);
+    assert.match(await commitPage.text(), /diff --git/);
 
     const createWorkflow = await fetch(`${base}/o/${org.id}/p/${project.id}/actions`, { headers });
     const actionsHtml = await createWorkflow.text();

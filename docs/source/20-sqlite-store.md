@@ -205,3 +205,16 @@ deduplication, UTF-16 ordering, cursor filtering and pagination in SQLite.
 This bounds returned rows for a page, but still scans matching descendants;
 it is not a constant-time directory index. Unlimited listings remain unlimited.
 The performance regression tests are in `tests/performance-hydration.test.js`.
+
+The project overview hydrates repository cards through these bounded batches on
+SQLite and PostgreSQL. On the JSON store, at most 32 repository reads are in
+flight. The page keeps the project's repository order.
+
+SQLite resolves an ID or name against the project inventory in one owned query.
+SQLite returns only the first matching repository, preserving inventory
+precedence even when names overlap or an earlier name matches a later ID. The
+query still evaluates the inventory for large projects.
+
+`writeJsonManyAsync(entries)` accepts 1–1,000 ordered `{ relPath, obj }` entries.
+It reuses one upsert statement within the owned transaction. Repeated paths
+take their final value from the last entry.
