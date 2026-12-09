@@ -40,7 +40,15 @@ async function fixture(t) {
 test('ten concurrent Git clients assemble a deterministic candidate with complete ancestry', async (t) => {
   const { base, bare, planner, proposal } = await fixture(t);
   const proposals = await Promise.all(Array.from({ length: 10 }, (_, i) => proposal(`agent-${i}`, (cwd) => writeFile(path.join(cwd, `feature-${i}`), `${i}\n`))));
+  const gitCommand = planner.git.bind(planner);
+  const inspected = [];
+  planner.git = (args, ...options) => {
+    if (args[0] === 'cat-file') inspected.push(args[2]);
+    return gitCommand(args, ...options);
+  };
   const first = await planner.assemble({ baseCommit: base, proposals });
+  assert.equal(inspected.length, 11);
+  assert.equal(new Set(inspected).size, 11);
   const second = await planner.assemble({ baseCommit: base, proposals: [...proposals].reverse() });
   assert.deepEqual(first, second);
   assert.equal(first.candidate.proposals.length, 10);
@@ -118,8 +126,9 @@ test('rename/delete conflicts use Git semantics; shared dependency domains requi
   assert.equal(conflict.conflicts.length, 1);
   const a = await proposal('a', (cwd) => writeFile(path.join(cwd, 'api.txt'), 'a'));
   const b = await proposal('b', (cwd) => writeFile(path.join(cwd, 'consumer.txt'), 'b'));
-  const combined = await planner.assemble({ baseCommit: base, proposals: [a, b], dependencyGroups: [['api.txt', 'consumer.txt']] });
-  assert.equal(combined.risks[0].sharedDependencyGroups.length, 1);
+  const dependencyGroups = [['api.txt', 'consumer.txt'], ['elsewhere'], ['consumer', 'api'], ['api.txt', 'consumer.txt']];
+  const combined = await planner.assemble({ baseCommit: base, proposals: [a, b], dependencyGroups });
+  assert.deepEqual(combined.risks[0].sharedDependencyGroups, [dependencyGroups[0], dependencyGroups[2], dependencyGroups[3]]);
   assert.ok(combined.candidate.requiredVerification.includes('integration'));
   const exclusive = await planner.assemble({ baseCommit: base, proposals: [a, b], exclusivePaths: [''] }).catch((error) => error);
   assert.match(exclusive.message, /exclusive paths/);
