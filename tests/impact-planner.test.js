@@ -72,3 +72,27 @@ test('worklist closure is invariant to reversed edges, cycles and overlapping pr
   assert.ok(expected.affected.includes('src/consumer/'));
   assert.ok(reads <= edges.length * 2, 'edge inputs are validated and captured once');
 });
+
+
+test('impact prefix lookup matches fixed-point closure for ancestors, descendants and Unicode', () => {
+  const roots = ['src/a', 'src/ab', 'src/a/inner', 'src/é/', 'src/😀/', 'src/😀/tail', 'src/other/'];
+  const related = (a, b) => a.startsWith(b) || b.startsWith(a);
+  for (let round = 0; round < 20; round++) {
+    const edges = roots.flatMap((from, i) => roots.flatMap((to, j) =>
+      (i * 13 + j * 7 + round) % 17 < 3 ? [{ from, to }] : []));
+    const files = [roots[round % roots.length], `${roots[(round + 3) % roots.length]}/file.js`];
+    const reached = new Set(files);
+    for (let previous = -1; previous !== reached.size;) {
+      previous = reached.size;
+      for (const { from, to } of edges) if ([...reached].some(file => related(file, to))) reached.add(from);
+    }
+    const optional = roots.map((root, i) => ({ id: `probe-${i}`, tier: 1, optionalByImpact: true, paths: [`${root}/probe`] }));
+    const model = { ...policy, checks: [...policy.checks, ...optional], impact: { ...policy.impact, dependencies: edges.reverse() } };
+    const result = planVerification(candidate(...files), model);
+    assert.equal(result.conservative, false);
+    assert.deepEqual(result.affected, [...reached].sort());
+    for (const check of optional) {
+      assert.equal(result.checks.some(entry => entry.id === check.id), [...reached].some(file => related(file, check.paths[0])));
+    }
+  }
+});
