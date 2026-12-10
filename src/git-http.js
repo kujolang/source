@@ -12,6 +12,11 @@
 
 import { spawn } from 'node:child_process';
 
+const gitHostEnvironment = [
+  'PATH', 'HOME', 'USERPROFILE', 'XDG_CONFIG_HOME', 'TMPDIR', 'TMP', 'TEMP', 'SystemRoot',
+  'LANG', 'LC_ALL', 'GIT_CONFIG_NOSYSTEM', 'GIT_CONFIG_SYSTEM', 'GIT_CONFIG_GLOBAL',
+];
+
 // Parse a CGI response (headers, blank line, body) into {status, headers, body}.
 // `git http-backend` writes a `Status:` header plus normal headers, then a blank
 // line, then the (possibly binary) body.
@@ -89,8 +94,14 @@ export function gitHttpBackend({
   spawnProcess = spawn,
 }) {
   return new Promise((resolve, reject) => {
+    // Git and repository hooks receive CGI metadata and host runtime settings.
+    // Source's service credentials and ambient Git repository overrides stay in
+    // the parent process.
+    const host = Object.fromEntries(gitHostEnvironment
+      .filter((key) => process.env[key] !== undefined)
+      .map((key) => [key, process.env[key]]));
     const env = {
-      ...process.env,
+      ...host,
       GIT_PROJECT_ROOT: projectRoot,
       GIT_HTTP_EXPORT_ALL: '1',
       PATH_INFO: pathInfo,
@@ -100,7 +111,6 @@ export function gitHttpBackend({
       CONTENT_LENGTH: String(contentLength ?? (body ? body.length : 0)),
       REMOTE_ADDR: remoteAddr,
     };
-    delete env.SOURCE_BOOTSTRAP_SECRET;
     if (remoteUser) env.REMOTE_USER = remoteUser;
     // Protocol v2 negotiation: the client sends `Git-Protocol: version=2`.
     // `git http-backend` copies HTTP_GIT_PROTOCOL into GIT_PROTOCOL.

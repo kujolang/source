@@ -945,7 +945,6 @@ export function createServer(src, { port = 8790, tls, host, trustProxy = false, 
         // Auth: read (upload-pack) vs write (receive-pack). Public repos allow
         // anonymous read; private repos require read_source; push always
         // requires git_push. Enforced here, before delegating to git.
-        const service = url.searchParams.get('service') || '';
 
         // Git only has three documented smart-HTTP path forms.  Passing an
         // arbitrary suffix to PATH_INFO would let Git normalize dot segments
@@ -961,7 +960,16 @@ export function createServer(src, { port = 8790, tls, host, trustProxy = false, 
           return gitAuthError(res, 400, 'invalid Git path');
         }
 
-        const isWrite = service === 'git-receive-pack' || decodedRest.includes('git-receive-pack');
+        const transportPath = decodedRest.replace(/\/$/, '');
+        const serviceParams = url.searchParams.getAll('service');
+        const advertisement = transportPath === '/info/refs';
+        const service = advertisement ? serviceParams[0] : transportPath.slice(1);
+        if ((advertisement ? req.method !== 'GET' || serviceParams.length !== 1 : req.method !== 'POST' || serviceParams.length)
+          || !['git-upload-pack', 'git-receive-pack'].includes(service)) {
+          return gitAuthError(res, 400, 'invalid Git service request');
+        }
+        // Authorize and dispatch the same canonical service selection.
+        const isWrite = service === 'git-receive-pack';
 
         // Rate-limit the write path (push) by client address.
         const ip = clientAddress(req, trustProxy);
@@ -1051,8 +1059,8 @@ export function createServer(src, { port = 8790, tls, host, trustProxy = false, 
           projectRoot: src.reposRoot(orgId, projectId),
           hooksPath: artifacts ? path.resolve(repo.barePath, 'hooks') : null,
           protectedRef: repo.integrationPolicy ? `refs/heads/${repo.defaultBranch}` : '',
-          pathInfo: `/${repo.id}.git${decodedRest}`,
-          queryString: url.search ? url.search.slice(1) : '',
+          pathInfo: `/${repo.id}.git${transportPath}`,
+          queryString: advertisement ? `service=${service}` : '',
           method: req.method,
           contentType: req.headers['content-type'] || '',
           body,

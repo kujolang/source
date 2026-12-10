@@ -30,17 +30,23 @@ Now the HTTP layer authorizes every Git request before delegating to
    - read on a private repo → `read_source` action, scoped to `{org, project}`;
    - read on a public repo → anonymous (`remoteUser = ''`).
 
-3. **Enforcement point.** The API (`api.js`) resolves the repository, computes
-   `isWrite` from the `service` query param or the `git-receive-pack` path
-   segment, and calls `authorizeGit` *before* reading the body or invoking
-   `git http-backend`. A 401 carries `WWW-Authenticate: Basic realm="source"`
-   so git clients know to send credentials.
+3. **Enforcement point.** Discovery uses `GET /info/refs` with exactly one
+   supported `service` parameter. RPC uses `POST /git-upload-pack` or
+   `POST /git-receive-pack` with the service selected by the path. Source
+   authorizes the canonical operation before reading a request body or
+   invoking `git http-backend`. A 401 carries
+   `WWW-Authenticate: Basic realm="source"`.
 
 4. **Defense in depth.** `enableReceivePack()` was removed, so
    `git http-backend` itself refuses `receive-pack` unless `REMOTE_USER` is
    set. The HTTP layer sets `REMOTE_USER` to the authenticated principal id
    (or leaves it empty for anonymous public read). Even if the HTTP layer had a
    bug, `git http-backend` would not accept an anonymous push.
+
+   The CGI environment contains request metadata and a limited set of host
+   runtime and Git configuration-file settings. Source service environment
+   variables and Git repository overrides are excluded. Operator hooks that
+   need configuration should load it from an operator-managed file.
 
 ## New capability action
 
