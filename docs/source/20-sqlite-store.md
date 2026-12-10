@@ -143,6 +143,11 @@ compatibility callers. The same schema provides a durable job queue with
 parallel `SKIP LOCKED` claims, lease expiry recovery, and bounded retries for
 worker fleets.
 
+Async Work and Change writes replace their normalized relationship sets in
+batches of up to 1,000 members per statement. All batches, the compatibility
+record, and its replication event commit together. Duplicate members collapse
+in the junction tables while the JSON record preserves its array.
+
 Select it with:
 
 ```bash

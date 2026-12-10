@@ -26,7 +26,9 @@ select conservatively. Sensitive or historically failing transitive consumers
 also require the full suite. `impact.release: true` selects every check. Failure
 paths are operator-trusted input; the service does not learn from untrusted logs.
 A selected check reports why it runs; an omitted check reports its applicability
-exclusion. The whole impact model participates in policy identity.
+exclusion. The whole impact model participates in policy identity. Prefix
+lookups are indexed within a planning operation. Ancestor and descendant
+matches both participate in transitive closure and applicability.
 
 Example optional check: `{id: "ui", tier: 1, optionalByImpact: true,
 paths: ["src/ui/"]}` plus all standard check identity and execution fields. Do not
@@ -75,6 +77,9 @@ reuse. Latest matching execution governs; later failures block older passes and
 failures win tied completion timestamps. Reasons include missing identity,
 expiry, latest failure and required rerun. PostgreSQL dispatch now persists these
 decisions and coalesces active jobs for the exact candidate/check identity.
+Each dispatch shares policy validation and hashing across the identities it
+schedules. Each identity still binds the full policy, exact candidate and check
+definition.
 
 Record/expiry times use service/operator clocks, so workers need monitored clock
 synchronization. Original output is retained content-addressed and checked on

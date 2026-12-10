@@ -1,0 +1,47 @@
+{
+  "projection": {
+    "medianMs": 93.015,
+    "samplesMs": [
+      75.629,
+      133.114,
+      136.624,
+      109.707,
+      93.015,
+      84.317,
+      81.308
+    ],
+    "statements": 7,
+    "rows": 1500,
+    "sha256": "c790816cf9d2888d41d3ff2b9d5d0aebd9071baf97f4c24b9dace8abc222d872"
+  },
+  "verificationDispatch": {
+    "medianMs": 3.82,
+    "samplesMs": [
+      4.35,
+      3.82,
+      4.307,
+      3.639,
+      3.613,
+      3.679,
+      4.295
+    ],
+    "policyVisits": 2,
+    "checks": 80,
+    "sha256": "10a80a9486847dafe18b88fe3e338738389f50eabe97bf5a0a7a0de30ffc1c8d"
+  },
+  "impactPlanning": {
+    "medianMs": 22.808,
+    "samplesMs": [
+      23.232,
+      24.061,
+      21.656,
+      19.952,
+      24.074,
+      22.808,
+      22.767
+    ],
+    "affected": 5000,
+    "checks": 7,
+    "sha256": "8495b72173216d656ba05e36b9e8fe50b2c16f37e5790575a66443cd1d8d69b2"
+  }
+}
