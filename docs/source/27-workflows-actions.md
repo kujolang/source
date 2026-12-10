@@ -51,6 +51,12 @@ and dependency lists are rejected rather than truncated. Job payloads retain the
 also apply to programmatic payloads before serialization. These inputs must be
 plain JSON data.
 
+The generic single and batch enqueue APIs reserve `github.actions.job` for
+workflow dispatch. Define or import the workflow and dispatch it with the
+corresponding capability. The built-in worker checks the persisted dispatch
+key on queued GitHub Actions jobs before acquiring a workspace or requesting
+secrets. Jobs previously created by the workflow dispatcher keep their keys.
+
 Execution is deliberately separated from dispatch. Operators register safe
 handlers in `SourceWorker`; workflow content is untrusted data and never
 becomes shell code automatically. A handler may invoke Kujo tools such as

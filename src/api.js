@@ -30,6 +30,7 @@ import { finished } from 'node:stream/promises';
 import { readFileSync } from 'node:fs';
 import { createHash, createHmac, timingSafeEqual } from 'node:crypto';
 import { Source } from './source.js';
+import { GITHUB_ACTION_JOB_KIND } from './job-queue.js';
 import { checkArtifactsProtection } from './integrations/artifacts.js';
 import { renderOrgIndexAsync, renderIndexAsync, renderProjectAsync, renderWorkAsync, renderChangeAsync, renderLogin, renderRepositoryAsync, renderBlobAsync, renderCommitAsync, renderRepositorySettingsAsync, renderActionsAsync, renderActionDetailAsync, renderSettingsAsync, managementPage, esc } from './web.js';
 import { gitHttpBackend } from './git-http.js';
@@ -1331,6 +1332,7 @@ export function createServer(src, { port = 8790, tls, host, trustProxy = false, 
             if (Buffer.byteLength(JSON.stringify(job.payload ?? {})) > maxJobPayloadBytes) throw new Error('job payload too large');
             const g = await guard(src, req, ACTIONS.enqueue_job, { org: orgId, project: projectId, work: job.workId || undefined });
             if (g) return json(res, g.status, g.body);
+            if (job.kind === GITHUB_ACTION_JOB_KIND) return json(res, 403, { error: 'GitHub Actions jobs require workflow dispatch' });
             jobs.push({
               kind: job.kind,
               payload: job.payload ?? {},
@@ -1362,6 +1364,7 @@ export function createServer(src, { port = 8790, tls, host, trustProxy = false, 
           if (typeof body.kind !== 'string' || !/^[A-Za-z0-9_.:-]{1,120}$/.test(body.kind)) {
             return json(res, 400, { error: 'kind must be 1-120 safe characters' });
           }
+          if (body.kind === GITHUB_ACTION_JOB_KIND) return json(res, 403, { error: 'GitHub Actions jobs require workflow dispatch' });
           const payloadBytes = Buffer.byteLength(JSON.stringify(body.payload ?? {}));
           if (payloadBytes > maxJobPayloadBytes) return json(res, 413, { error: 'job payload too large' });
           let job;

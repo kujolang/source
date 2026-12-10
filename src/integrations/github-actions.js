@@ -3,6 +3,7 @@
 // repository code; those remain untrusted step data for an isolated worker.
 
 import yaml from 'js-yaml';
+import { GITHUB_ACTION_JOB_KIND } from '../job-queue.js';
 import { assertJsonBudget } from '../json-budget.js';
 
 const EVENT_NAMES = new Set(['push', 'pull_request', 'workflow_dispatch', 'schedule', 'issues', 'issue_comment', 'release']);
@@ -49,7 +50,7 @@ export function translateGitHubActions(raw, { path = '.github/workflows/workflow
       };
     });
     return {
-      kind: 'github.actions.job',
+      kind: GITHUB_ACTION_JOB_KIND,
       payload: {
         jobId,
         runsOn: typeof definition['runs-on'] === 'string' ? safeText(definition['runs-on'], 'workflow runs-on', 120) : 'self-hosted',

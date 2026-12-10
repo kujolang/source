@@ -1,6 +1,12 @@
 // Durable worker queue seam. Production stores implement leases in the
 // database; workers can safely claim in parallel and recover abandoned work.
 
+export const GITHUB_ACTION_JOB_KIND = 'github.actions.job';
+
+export function workflowJobKey(orgId, projectId, workflowId, eventId, step) {
+  return `${orgId}:${projectId}:${workflowId}:${eventId}:${step}`;
+}
+
 export class JobQueue {
   constructor(store) {
     this.store = store;

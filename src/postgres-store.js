@@ -1633,7 +1633,7 @@ class PostgresStore {
         WHERE j.id = candidates.id
         RETURNING j.id, j.kind, j.payload, j.org_id AS "orgId", j.project_id AS "projectId", j.work_id AS "workId", j.status, j.attempts,
                   j.available_at AS "availableAt", j.leased_until AS "leasedUntil",
-                  j.worker_id AS "workerId", j.lease_token AS "leaseToken", j.max_attempts AS "maxAttempts", j.depends_on AS "dependsOn", j.priority
+                  j.worker_id AS "workerId", j.lease_token AS "leaseToken", j.max_attempts AS "maxAttempts", j.depends_on AS "dependsOn", j.dedupe_key AS "dedupeKey", j.priority
       )
       SELECT COALESCE(json_agg(row_to_json(updated)), '[]'::json)::text AS rows FROM updated
     `);

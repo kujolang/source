@@ -37,7 +37,7 @@ import { scanSecrets } from './scan.js';
 import { IntegrationPlanner, digest } from './integration-planner.js';
 import { IntegrationBroker } from './integration-broker.js';
 import { VerificationDispatcher } from './verification-dispatcher.js';
-import { JobQueue } from './job-queue.js';
+import { JobQueue, workflowJobKey } from './job-queue.js';
 import { translateGitHubActions } from './integrations/github-actions.js';
 import { KeyedSemaphore, Semaphore, mapConcurrent } from './concurrency.js';
 
@@ -1859,14 +1859,14 @@ export class Source {
     return this._asyncTransaction(async () => {
       const runs = [];
       for (const workflow of workflows) {
-        const jobKeys = new Map(workflow.jobs.map((definition, step) => [definition.payload?.jobId || String(step), `${orgId}:${projectId}:${workflow.id}:${resolvedEventId}:${step}`]));
+        const jobKeys = new Map(workflow.jobs.map((definition, step) => [definition.payload?.jobId || String(step), workflowJobKey(orgId, projectId, workflow.id, resolvedEventId, step)]));
         const definitions = workflow.jobs.map((definition, step) => ({
             kind: definition.kind,
             payload: { workflowId: workflow.id, workflowVersion: workflow.version, event, eventId: resolvedEventId, step, input: payload, parameters: definition.payload },
             orgId,
             projectId,
             maxQueueDepth,
-            dedupeKey: `${orgId}:${projectId}:${workflow.id}:${resolvedEventId}:${step}`,
+            dedupeKey: workflowJobKey(orgId, projectId, workflow.id, resolvedEventId, step),
             dependsOn: (Array.isArray(definition.payload?.needs) ? definition.payload.needs : definition.payload?.needs ? [definition.payload.needs] : []).map((dependency) => jobKeys.get(dependency)).filter(Boolean),
         }));
         const jobs = typeof this.store.enqueueJobsAsync === 'function'

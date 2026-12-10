@@ -11,6 +11,7 @@ import { mkdir, mkdtemp, readFile, writeFile, readdir, rm, stat } from 'node:fs/
 import path from 'node:path';
 import { pathToFileURL } from 'node:url';
 import { Semaphore } from './concurrency.js';
+import { GITHUB_ACTION_JOB_KIND, workflowJobKey } from './job-queue.js';
 import { removeRuntimeContainer, acknowledgeExecutionCleanup, assertExecutionAdmission, prepareExecutionAttempt, updateExecutionAttempt, workspaceIdentity } from './execution-attempts.js';
 export { removeRuntimeContainer } from './execution-attempts.js';
 
@@ -672,6 +673,15 @@ export function createGitHubActionsHandler({ runner, workspaceForJob, workspaceM
     signal?.throwIfAborted();
     const parameters = payload?.parameters;
     if (!parameters) throw new Error('workflow job parameters are missing');
+    if (job?.kind === GITHUB_ACTION_JOB_KIND) {
+      // Older queue entries can predate the enqueue check. The store's
+      // scheduler key, unlike payload metadata, comes from the dispatch path.
+      const { workflowId, eventId, step } = payload;
+      if (!job.orgId || !job.projectId || !workflowId || !eventId || !Number.isInteger(step) || step < 0
+        || job.dedupeKey !== workflowJobKey(job.orgId, job.projectId, workflowId, eventId, step)) {
+        throw new Error('GitHub Actions job lacks workflow dispatch provenance');
+      }
+    }
     const workspace = workspaceManager
       ? await workspaceManager.acquire(job)
       : await workspaceForJob(payload, job);
