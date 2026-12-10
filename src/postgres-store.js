@@ -1018,50 +1018,56 @@ class PostgresStore {
     });
   }
 
+  async _replaceRelationshipsAsync(table, ownerColumn, memberColumn, ownerId, members) {
+    const relation = this._qualified(table);
+    const owner = escapeSqlLiteral(ownerId);
+    await this._runAsync(`DELETE FROM ${relation} WHERE ${ownerColumn} = ${owner}`);
+    if (!Array.isArray(members)) return;
+    for (let offset = 0; offset < members.length; offset += 1000) {
+      const values = Array.from(members.slice(offset, offset + 1000),
+        member => `(${owner}, ${escapeSqlLiteral(member)}::text)`).join(', ');
+      await this._runAsync(`INSERT INTO ${relation} (${ownerColumn}, ${memberColumn})
+        VALUES ${values} ON CONFLICT DO NOTHING`);
+    }
+  }
+
   async _writeJsonAsync(relPath, obj, { emitReplicationEvent = true } = {}) {
     const classified = this._classifyRelPath(relPath);
+    const json = toJson(obj);
     if (emitReplicationEvent) {
       await this._runAsync(`INSERT INTO ${this._qualified('replication_events')} (operation, path, kind, org_id, project_id, entity_id, previous_hash, current_hash, json)
         SELECT 'upsert', ${escapeSqlLiteral(relPath)}, ${escapeSqlLiteral(classified.kind)}, ${escapeSqlLiteral(classified.orgId || null)},
-          ${escapeSqlLiteral(classified.projectId || null)}, ${escapeSqlLiteral(classified.id || null)}, md5(json::text), md5(${toJson(obj)}::jsonb::text), ${toJson(obj)}::jsonb
+          ${escapeSqlLiteral(classified.projectId || null)}, ${escapeSqlLiteral(classified.id || null)}, md5(json::text), md5(${json}::jsonb::text), ${json}::jsonb
         FROM ${this._qualified('records')} WHERE path = ${escapeSqlLiteral(relPath)}
         UNION ALL
         SELECT 'upsert', ${escapeSqlLiteral(relPath)}, ${escapeSqlLiteral(classified.kind)}, ${escapeSqlLiteral(classified.orgId || null)},
-          ${escapeSqlLiteral(classified.projectId || null)}, ${escapeSqlLiteral(classified.id || null)}, NULL, md5(${toJson(obj)}::jsonb::text), ${toJson(obj)}::jsonb
+          ${escapeSqlLiteral(classified.projectId || null)}, ${escapeSqlLiteral(classified.id || null)}, NULL, md5(${json}::jsonb::text), ${json}::jsonb
         WHERE NOT EXISTS (SELECT 1 FROM ${this._qualified('records')} WHERE path = ${escapeSqlLiteral(relPath)})`);
     }
     await this._runAsync(`INSERT INTO ${this._qualified('records')} (path, kind, org_id, project_id, entity_id, json)
-      VALUES (${escapeSqlLiteral(relPath)}, ${escapeSqlLiteral(classified.kind)}, ${escapeSqlLiteral(classified.orgId || null)}, ${escapeSqlLiteral(classified.projectId || null)}, ${escapeSqlLiteral(classified.id || null)}, ${toJson(obj)})
+      VALUES (${escapeSqlLiteral(relPath)}, ${escapeSqlLiteral(classified.kind)}, ${escapeSqlLiteral(classified.orgId || null)}, ${escapeSqlLiteral(classified.projectId || null)}, ${escapeSqlLiteral(classified.id || null)}, ${json})
       ON CONFLICT (path) DO UPDATE SET kind = EXCLUDED.kind, org_id = EXCLUDED.org_id, project_id = EXCLUDED.project_id, entity_id = EXCLUDED.entity_id, json = EXCLUDED.json`);
     if (classified.kind === 'org') {
       await this._runAsync(`INSERT INTO ${this._qualified('orgs')} (id, json)
-        VALUES (${escapeSqlLiteral(classified.orgId)}, ${toJson(obj)})
+        VALUES (${escapeSqlLiteral(classified.orgId)}, ${json})
         ON CONFLICT (id) DO UPDATE SET json = EXCLUDED.json`);
     } else if (classified.kind === 'project') {
       await this._runAsync(`INSERT INTO ${this._qualified('projects')} (id, org_id, json)
-        VALUES (${escapeSqlLiteral(classified.projectId)}, ${escapeSqlLiteral(classified.orgId)}, ${toJson(obj)})
+        VALUES (${escapeSqlLiteral(classified.projectId)}, ${escapeSqlLiteral(classified.orgId)}, ${json})
         ON CONFLICT (id) DO UPDATE SET org_id = EXCLUDED.org_id, json = EXCLUDED.json`);
     } else if (classified.kind === 'principal') {
       await this._runAsync(`INSERT INTO ${this._qualified('principals')} (id, principal_type, name, json)
-        VALUES (${escapeSqlLiteral(classified.id)}, ${escapeSqlLiteral(obj.type)}, ${escapeSqlLiteral(obj.name)}, ${toJson(obj)})
+        VALUES (${escapeSqlLiteral(classified.id)}, ${escapeSqlLiteral(obj.type)}, ${escapeSqlLiteral(obj.name)}, ${json})
         ON CONFLICT (id) DO UPDATE SET principal_type = EXCLUDED.principal_type, name = EXCLUDED.name, json = EXCLUDED.json`);
     } else if (classified.kind === 'work') {
       await this._runAsync(`INSERT INTO ${this._qualified('works')} (id, org_id, project_id, requester_id, json)
-        VALUES (${escapeSqlLiteral(classified.id)}, ${escapeSqlLiteral(classified.orgId)}, ${escapeSqlLiteral(classified.projectId)}, ${escapeSqlLiteral(obj.requester)}, ${toJson(obj)})
+        VALUES (${escapeSqlLiteral(classified.id)}, ${escapeSqlLiteral(classified.orgId)}, ${escapeSqlLiteral(classified.projectId)}, ${escapeSqlLiteral(obj.requester)}, ${json})
         ON CONFLICT (id) DO UPDATE SET org_id = EXCLUDED.org_id, project_id = EXCLUDED.project_id, requester_id = EXCLUDED.requester_id, json = EXCLUDED.json`);
-      await this._runAsync(`DELETE FROM ${this._qualified('work_sessions')} WHERE work_id = ${escapeSqlLiteral(classified.id)}`);
-      for (const sessionId of Array.isArray(obj.sessions) ? obj.sessions : []) {
-        await this._runAsync(`INSERT INTO ${this._qualified('work_sessions')} (work_id, session_id)
-          VALUES (${escapeSqlLiteral(classified.id)}, ${escapeSqlLiteral(sessionId)}) ON CONFLICT DO NOTHING`);
-      }
-      await this._runAsync(`DELETE FROM ${this._qualified('work_decisions')} WHERE work_id = ${escapeSqlLiteral(classified.id)}`);
-      for (const decisionId of Array.isArray(obj.decisions) ? obj.decisions : []) {
-        await this._runAsync(`INSERT INTO ${this._qualified('work_decisions')} (work_id, decision_id)
-          VALUES (${escapeSqlLiteral(classified.id)}, ${escapeSqlLiteral(decisionId)}) ON CONFLICT DO NOTHING`);
-      }
+      await this._replaceRelationshipsAsync('work_sessions', 'work_id', 'session_id', classified.id, obj.sessions);
+      await this._replaceRelationshipsAsync('work_decisions', 'work_id', 'decision_id', classified.id, obj.decisions);
     } else if (classified.kind === 'session') {
       await this._runAsync(`INSERT INTO ${this._qualified('sessions')} (id, work_id, principal_id, json)
-        VALUES (${escapeSqlLiteral(classified.id)}, ${escapeSqlLiteral(obj.workId)}, ${escapeSqlLiteral(obj.principal)}, ${toJson(obj)})
+        VALUES (${escapeSqlLiteral(classified.id)}, ${escapeSqlLiteral(obj.workId)}, ${escapeSqlLiteral(obj.principal)}, ${json})
         ON CONFLICT (id) DO UPDATE SET work_id = EXCLUDED.work_id, principal_id = EXCLUDED.principal_id, json = EXCLUDED.json`);
       await this._runAsync(`INSERT INTO ${this._qualified('principals')} (id, principal_type, name, json)
         VALUES (${escapeSqlLiteral(obj.principal)}, 'agent', 'session principal', ${toJson({ id: obj.principal })})
@@ -1070,46 +1076,37 @@ class PostgresStore {
         VALUES (${escapeSqlLiteral(obj.workId)}, ${escapeSqlLiteral(classified.id)}) ON CONFLICT DO NOTHING`);
     } else if (classified.kind === 'change') {
       await this._runAsync(`INSERT INTO ${this._qualified('changes')} (id, org_id, project_id, work_id, session_id, json)
-        VALUES (${escapeSqlLiteral(classified.id)}, ${escapeSqlLiteral(classified.orgId)}, ${escapeSqlLiteral(classified.projectId)}, ${escapeSqlLiteral(obj.workId)}, ${escapeSqlLiteral(obj.sessionId)}, ${toJson(obj)})
+        VALUES (${escapeSqlLiteral(classified.id)}, ${escapeSqlLiteral(classified.orgId)}, ${escapeSqlLiteral(classified.projectId)}, ${escapeSqlLiteral(obj.workId)}, ${escapeSqlLiteral(obj.sessionId)}, ${json})
         ON CONFLICT (id) DO UPDATE SET work_id = EXCLUDED.work_id, session_id = EXCLUDED.session_id, json = EXCLUDED.json`);
-      await this._runAsync(`DELETE FROM ${this._qualified('change_evidence')} WHERE change_id = ${escapeSqlLiteral(classified.id)}`);
-      for (const evidenceId of Array.isArray(obj.evidence) ? obj.evidence : []) {
-        await this._runAsync(`INSERT INTO ${this._qualified('change_evidence')} (change_id, evidence_id)
-          VALUES (${escapeSqlLiteral(classified.id)}, ${escapeSqlLiteral(evidenceId)}) ON CONFLICT DO NOTHING`);
-      }
-      await this._runAsync(`DELETE FROM ${this._qualified('change_decisions')} WHERE change_id = ${escapeSqlLiteral(classified.id)}`);
-      for (const decisionId of Array.isArray(obj.decisions) ? obj.decisions : []) {
-        await this._runAsync(`INSERT INTO ${this._qualified('change_decisions')} (change_id, decision_id)
-          VALUES (${escapeSqlLiteral(classified.id)}, ${escapeSqlLiteral(decisionId)}) ON CONFLICT DO NOTHING`);
-      }
+      await this._replaceRelationshipsAsync('change_evidence', 'change_id', 'evidence_id', classified.id, obj.evidence);
+      await this._replaceRelationshipsAsync('change_decisions', 'change_id', 'decision_id', classified.id, obj.decisions);
       await this._runAsync(`INSERT INTO ${this._qualified('work_sessions')} (work_id, session_id)
         SELECT ${escapeSqlLiteral(obj.workId)}, ${escapeSqlLiteral(obj.sessionId)}
         WHERE ${escapeSqlLiteral(obj.sessionId)} IS NOT NULL
         ON CONFLICT DO NOTHING`);
     } else if (classified.kind === 'evidence') {
       await this._runAsync(`INSERT INTO ${this._qualified('evidence')} (id, org_id, project_id, producer_id, json)
-        VALUES (${escapeSqlLiteral(classified.id)}, ${escapeSqlLiteral(classified.orgId)}, ${escapeSqlLiteral(classified.projectId)}, ${escapeSqlLiteral(obj.producer)}, ${toJson(obj)})
+        VALUES (${escapeSqlLiteral(classified.id)}, ${escapeSqlLiteral(classified.orgId)}, ${escapeSqlLiteral(classified.projectId)}, ${escapeSqlLiteral(obj.producer)}, ${json})
         ON CONFLICT (id) DO UPDATE SET producer_id = EXCLUDED.producer_id, json = EXCLUDED.json`);
       await this._runAsync(`INSERT INTO ${this._qualified('principals')} (id, principal_type, name, json)
         VALUES (${escapeSqlLiteral(obj.producer)}, 'service', 'evidence producer', ${toJson({ id: obj.producer })})
         ON CONFLICT (id) DO NOTHING`);
     } else if (classified.kind === 'decision') {
       await this._runAsync(`INSERT INTO ${this._qualified('decisions')} (id, org_id, project_id, change_id, decider_id, json)
-        VALUES (${escapeSqlLiteral(classified.id)}, ${escapeSqlLiteral(classified.orgId)}, ${escapeSqlLiteral(classified.projectId)}, ${escapeSqlLiteral(obj.changeId)}, ${escapeSqlLiteral(obj.decider)}, ${toJson(obj)})
+        VALUES (${escapeSqlLiteral(classified.id)}, ${escapeSqlLiteral(classified.orgId)}, ${escapeSqlLiteral(classified.projectId)}, ${escapeSqlLiteral(obj.changeId)}, ${escapeSqlLiteral(obj.decider)}, ${json})
         ON CONFLICT (id) DO UPDATE SET change_id = EXCLUDED.change_id, decider_id = EXCLUDED.decider_id, json = EXCLUDED.json`);
       await this._runAsync(`INSERT INTO ${this._qualified('change_decisions')} (change_id, decision_id)
         VALUES (${escapeSqlLiteral(obj.changeId)}, ${escapeSqlLiteral(classified.id)}) ON CONFLICT DO NOTHING`);
-      const rows = await this._runAsync(`SELECT work_id FROM ${this._qualified('changes')}
+      await this._runAsync(`INSERT INTO ${this._qualified('work_decisions')} (work_id, decision_id)
+        SELECT work_id, ${escapeSqlLiteral(classified.id)} FROM ${this._qualified('changes')}
         WHERE id = ${escapeSqlLiteral(obj.changeId)}
           AND org_id = ${escapeSqlLiteral(classified.orgId)}
-          AND project_id = ${escapeSqlLiteral(classified.projectId)}`);
-      if (rows.rows?.[0]?.work_id) {
-        await this._runAsync(`INSERT INTO ${this._qualified('work_decisions')} (work_id, decision_id)
-          VALUES (${escapeSqlLiteral(rows.rows[0].work_id)}, ${escapeSqlLiteral(classified.id)}) ON CONFLICT DO NOTHING`);
-      }
+          AND project_id = ${escapeSqlLiteral(classified.projectId)}
+          AND work_id <> ''
+        ON CONFLICT DO NOTHING`);
     } else if (classified.kind === 'capability') {
       await this._runAsync(`INSERT INTO ${this._qualified('capabilities')} (id, principal_id, scope, allowed, denied, expires_at, credential, json)
-        VALUES (${escapeSqlLiteral(classified.id)}, ${escapeSqlLiteral(obj.principalId)}, ${toJson(obj.scope)}, ${toJson(obj.allowed)}, ${toJson(obj.denied)}, ${escapeSqlLiteral(obj.expiresAt)}, ${escapeSqlLiteral(obj.credential)}, ${toJson(obj)})
+        VALUES (${escapeSqlLiteral(classified.id)}, ${escapeSqlLiteral(obj.principalId)}, ${toJson(obj.scope)}, ${toJson(obj.allowed)}, ${toJson(obj.denied)}, ${escapeSqlLiteral(obj.expiresAt)}, ${escapeSqlLiteral(obj.credential)}, ${json})
         ON CONFLICT (id) DO UPDATE SET principal_id = EXCLUDED.principal_id, scope = EXCLUDED.scope, allowed = EXCLUDED.allowed,
           denied = EXCLUDED.denied, expires_at = EXCLUDED.expires_at, credential = EXCLUDED.credential, json = EXCLUDED.json`);
       await this._runAsync(`INSERT INTO ${this._qualified('principals')} (id, principal_type, name, json)

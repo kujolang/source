@@ -158,3 +158,39 @@ test('unpaginated work lists span bulk limits and native artifacts share transac
   }), /roll back artifact/);
   assert.equal(await store.getArtifactAsync(hash), null);
 });
+
+
+test('bounded work relationship rewrites preserve set semantics and roll back a later chunk', { skip: !dsn }, async (t) => {
+  const schema = `source_relationships_${process.pid}_${Date.now()}`;
+  const store = new PostgresStore({ dsn, schema });
+  t.after(async () => { await store.pool.query(`DROP SCHEMA "${schema}" CASCADE`); await store.closeAsync(); });
+  const project = 'orgs/O1/projects/P1';
+  const workPath = `${project}/work/W1.json`;
+  await store.writeJsonAsync('orgs/O1/org.json', { id: 'O1' });
+  await store.writeJsonAsync(`${project}/project.json`, { id: 'P1' });
+  await store.writeJsonAsync('principals/U1.json', { id: 'U1', name: 'Fixture', type: 'agent' });
+  await store.writeJsonAsync(workPath, { id: 'W1', requester: 'U1' });
+  await store.writeJsonAsync(`${project}/changes/C1.json`, { id: 'C1', workId: 'W1' });
+  const decisions = Array.from({ length: 1_002 }, (_, i) => `D${i}`);
+  decisions[1000] = "D-special'\id";
+  await store.pool.query(`INSERT INTO "${schema}".decisions (id, org_id, project_id, change_id, decider_id, json)
+    SELECT id, 'O1', 'P1', 'C1', 'U1', jsonb_build_object('id', id) FROM unnest($1::text[]) AS ids(id)`, [decisions]);
+  const run = store._runAsync.bind(store);
+  let inserts = 0;
+  store._runAsync = (sql) => {
+    if (sql.startsWith(`INSERT INTO "${schema}"."work_decisions"`)) inserts++;
+    return run(sql);
+  };
+  const work = { id: 'W1', requester: 'U1', decisions: [...decisions, decisions[0]] };
+  await store.writeJsonAsync(workPath, work);
+  assert.equal(inserts, 2);
+  const projected = async () => (await store.pool.query(`SELECT decision_id FROM "${schema}".work_decisions ORDER BY decision_id COLLATE "C"`)).rows.map(row => row.decision_id);
+  assert.deepEqual(await projected(), [...decisions].sort());
+  const last = await store.listReplicationEventsAsync();
+  await assert.rejects(store.writeJsonAsync(workPath, { ...work, decisions: [...decisions, 'unknown'] }), { code: '23503' });
+  assert.deepEqual(await store.readJsonAsync(workPath), work);
+  assert.deepEqual(await projected(), [...decisions].sort());
+  assert.deepEqual((await store.listReplicationEventsAsync({ afterSeq: last.nextCursor })).events, []);
+  await store.writeJsonAsync(workPath, { ...work, decisions: [] });
+  assert.deepEqual(await projected(), []);
+});
