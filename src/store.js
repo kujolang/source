@@ -45,7 +45,7 @@ export class Store {
 
   _p(relativePath) {
     if (typeof relativePath !== 'string' || path.isAbsolute(relativePath)
-      || relativePath.split(path.sep).includes('..')) {
+      || relativePath.split(/[\\/]/).includes('..')) {
       throw new Error('invalid store path');
     }
     return path.join(this.root, relativePath);
