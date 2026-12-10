@@ -2,6 +2,7 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 import { PostgresStore } from '../src/postgres-store.js';
 import { JobQueue } from '../src/job-queue.js';
+import { IntegrationBroker } from '../src/integration-broker.js';
 
 const dsn = process.env.SOURCE_TEST_DATABASE_URL;
 
@@ -31,6 +32,24 @@ test('Postgres artifacts preserve empty and binary bytes through sync and async 
     assert.deepEqual(store.getArtifact(hash), bytes);
   }
   assert.equal(await store.getArtifactAsync('0'.repeat(64)), null);
+});
+
+test('Postgres verification checks stored bytes in batches and preserves failure order', { skip: !dsn }, async (t) => {
+  const schema = `source_artifact_digests_${process.pid}_${Date.now()}`;
+  const store = new PostgresStore({ dsn, schema });
+  t.after(async () => { await store.pool.query(`DROP SCHEMA "${schema}" CASCADE`); await store.closeAsync(); });
+  const broker = new IntegrationBroker({ store });
+  const receipts = [];
+  for (let i = 0; i < 33; i++) {
+    const bytes = i === 0 ? Buffer.alloc(0) : Buffer.from([0, 255, i]);
+    receipts.push({ artifactRef: await store.putArtifactAsync(bytes) });
+  }
+  const last = receipts.at(-1);
+  const missing = { artifactRef: { hash: '0'.repeat(64) } };
+  await broker.verifyArtifacts([...receipts, last]);
+  await store.pool.query(`UPDATE "${schema}".artifacts SET bytes = $1 WHERE hash = $2`, [Buffer.from('different bytes'), last.artifactRef.hash]);
+  await assert.rejects(broker.verifyArtifacts([...receipts, missing]), /verification artifact integrity mismatch/);
+  await assert.rejects(broker.verifyArtifacts([missing, ...receipts]), /verification artifact missing/);
 });
 
 test('Postgres JSON preserves backslashes, quotes, newlines and Unicode', { skip: !dsn }, async (t) => {

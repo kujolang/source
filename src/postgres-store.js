@@ -1755,6 +1755,21 @@ class PostgresStore {
     }
   }
 
+  async readArtifactDigestsAsync(hashes) {
+    if (!hashes.length) return new Map();
+    // Return only SHA-256 digests so verification does not transfer BYTEA
+    // payloads through the connection or allocate their buffers in Node.
+    const select = `SELECT hash, pg_catalog.encode(pg_catalog.sha256(bytes), 'hex') AS digest FROM ${this._qualified('artifacts')}`;
+    let rows;
+    try {
+      ({ rows } = await this._queryAsync(`${select} WHERE hash = ANY($1::text[])`, [hashes]));
+    } catch (error) {
+      if (this._asyncTransaction.getStore() || !['ECONNREFUSED', 'ENOTFOUND'].includes(error.code)) throw error;
+      rows = await this._fetchJsonRowsAsync(`${select} WHERE hash IN (${hashes.map(escapeSqlLiteral).join(',')})`);
+    }
+    return new Map(rows.map(({ hash, digest }) => [hash, digest]));
+  }
+
   audit(entry) {
     const line = { at: nowIso(), ...entry };
     this._run(`INSERT INTO ${this._qualified('audit')} (line) VALUES (${toJson(line)})`);

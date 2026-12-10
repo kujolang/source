@@ -150,6 +150,19 @@ export class IntegrationBroker {
     // Request-local identities only: retain no artifact bytes and never reuse a
     // successful integrity check across evaluations. Historical receipts still
     // participate, even when dispatch selection later excludes them.
+    if (store.readArtifactDigestsAsync) {
+      const hashes = [...new Set(receipts.map((receipt) => receipt.artifactRef.hash))];
+      const batchSize = 32;
+      for (let start = 0; start < hashes.length; start += batchSize) {
+        const batch = hashes.slice(start, start + batchSize);
+        const digests = await store.readArtifactDigestsAsync(batch);
+        for (const hash of batch) {
+          if (!digests.has(hash)) throw new Error('verification artifact missing');
+          if (digests.get(hash) !== hash) throw new Error('verification artifact integrity mismatch');
+        }
+      }
+      return;
+    }
     const verifiedArtifacts = new Set();
     for (const receipt of receipts) {
       if (verifiedArtifacts.has(receipt.artifactRef.hash)) continue;
@@ -187,10 +200,8 @@ export class IntegrationBroker {
   async status(input) {
     const loaded = await this.load(input, { currentPolicy: false });
     const { root, report } = loaded;
-    const acceptance = await this.read(`${root}/${input.candidateId}/acceptance.json`);
-    const intent = await this.read(`${root}/${input.candidateId}/intent.json`);
-    const outcome = await this.read(`${root}/${input.candidateId}/outcome.json`);
-    const retirement = await this.read(`${root}/${input.candidateId}/retirement.json`);
+    const statePaths = ['acceptance', 'intent', 'outcome', 'retirement'].map((name) => `${root}/${input.candidateId}/${name}.json`);
+    const [acceptance, intent, outcome, retirement] = await readJsonBatch(this.source.store, statePaths);
     let evaluation;
     try { await this.validateCurrent(input, loaded); evaluation = await this.evaluateLoaded(input, loaded); }
     catch (error) { evaluation = { ok: false, reason: error.message }; }
