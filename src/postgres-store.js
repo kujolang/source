@@ -1757,9 +1757,12 @@ class PostgresStore {
 
   async readArtifactDigestsAsync(hashes) {
     if (!hashes.length) return new Map();
-    // Return only SHA-256 digests so verification does not transfer BYTEA
-    // payloads through the connection or allocate their buffers in Node.
-    const select = `SELECT hash, pg_catalog.encode(pg_catalog.sha256(bytes), 'hex') AS digest FROM ${this._qualified('artifacts')}`;
+    // Hash up to 1 MiB per row to bound database work per batch. A null
+    // digest tells the caller to verify that larger artifact individually.
+    const select = `SELECT hash,
+      CASE WHEN pg_catalog.octet_length(bytes) <= 1048576
+        THEN pg_catalog.encode(pg_catalog.sha256(bytes), 'hex')
+      END AS digest FROM ${this._qualified('artifacts')}`;
     let rows;
     try {
       ({ rows } = await this._queryAsync(`${select} WHERE hash = ANY($1::text[])`, [hashes]));

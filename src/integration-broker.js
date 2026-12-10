@@ -150,27 +150,21 @@ export class IntegrationBroker {
     // Request-local identities only: retain no artifact bytes and never reuse a
     // successful integrity check across evaluations. Historical receipts still
     // participate, even when dispatch selection later excludes them.
-    if (store.readArtifactDigestsAsync) {
-      const hashes = [...new Set(receipts.map((receipt) => receipt.artifactRef.hash))];
-      const batchSize = 32;
-      for (let start = 0; start < hashes.length; start += batchSize) {
-        const batch = hashes.slice(start, start + batchSize);
-        const digests = await store.readArtifactDigestsAsync(batch);
-        for (const hash of batch) {
-          if (!digests.has(hash)) throw new Error('verification artifact missing');
-          if (digests.get(hash) !== hash) throw new Error('verification artifact integrity mismatch');
+    const hashes = [...new Set(receipts.map((receipt) => receipt.artifactRef.hash))];
+    const batchSize = 32;
+    for (let start = 0; start < hashes.length; start += batchSize) {
+      const batch = hashes.slice(start, start + batchSize);
+      const digests = await store.readArtifactDigestsAsync?.(batch);
+      for (const hash of batch) {
+        if (digests && !digests.has(hash)) throw new Error('verification artifact missing');
+        let actual = digests?.get(hash);
+        if (actual == null) {
+          const bytes = store.getArtifactAsync ? await store.getArtifactAsync(hash) : store.getArtifact(hash);
+          if (!bytes) throw new Error('verification artifact missing');
+          actual = createHash('sha256').update(bytes).digest('hex');
         }
+        if (actual !== hash) throw new Error('verification artifact integrity mismatch');
       }
-      return;
-    }
-    const verifiedArtifacts = new Set();
-    for (const receipt of receipts) {
-      if (verifiedArtifacts.has(receipt.artifactRef.hash)) continue;
-      const bytes = store.getArtifactAsync ? await store.getArtifactAsync(receipt.artifactRef.hash) : store.getArtifact(receipt.artifactRef.hash);
-      if (!bytes) throw new Error('verification artifact missing');
-      // Verify bytes here; not all store backends validate content on read.
-      if (createHash('sha256').update(bytes).digest('hex') !== receipt.artifactRef.hash) throw new Error('verification artifact integrity mismatch');
-      verifiedArtifacts.add(receipt.artifactRef.hash);
     }
   }
 

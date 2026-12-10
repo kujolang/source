@@ -44,9 +44,12 @@ test('Postgres verification checks stored bytes in batches and preserves failure
     const bytes = i === 0 ? Buffer.alloc(0) : Buffer.from([0, 255, i]);
     receipts.push({ artifactRef: await store.putArtifactAsync(bytes) });
   }
+  const large = { artifactRef: await store.putArtifactAsync(Buffer.alloc(1024 * 1024 + 1, 42)) };
+  const readBytes = t.mock.method(store, 'getArtifactAsync');
   const last = receipts.at(-1);
   const missing = { artifactRef: { hash: '0'.repeat(64) } };
-  await broker.verifyArtifacts([...receipts, last]);
+  await broker.verifyArtifacts([...receipts, last, large]);
+  assert.deepEqual(readBytes.mock.calls.map((call) => call.arguments), [[large.artifactRef.hash]]);
   await store.pool.query(`UPDATE "${schema}".artifacts SET bytes = $1 WHERE hash = $2`, [Buffer.from('different bytes'), last.artifactRef.hash]);
   await assert.rejects(broker.verifyArtifacts([...receipts, missing]), /verification artifact integrity mismatch/);
   await assert.rejects(broker.verifyArtifacts([missing, ...receipts]), /verification artifact missing/);
