@@ -1,7 +1,7 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import { digest } from '../src/integration-planner.js';
-import { validateVerificationPolicy, verificationIdentity, createVerificationReceipt, evaluateVerification } from '../src/verification.js';
+import { validateVerificationPolicy, verificationIdentity, verificationIdentities, createVerificationReceipt, evaluateVerification } from '../src/verification.js';
 
 const candidate = { id: 'a'.repeat(64), headCommit: 'b'.repeat(40), tree: 'c'.repeat(40) };
 const policy = { version: '1', securityPolicyVersion: '1', checks: [{
@@ -108,4 +108,21 @@ test('verification selects the same receipt as stable precedence ordering withou
     const expired = ordered.map(r => { const { id, recordedAt, ...content } = r; content.expiresAt = 10000; return { ...content, recordedAt, id: digest(content) }; });
     assert.equal(evaluateVerification({ candidate, policy, receipts: expired, now: 11000 }).checks[0].reason, 'receipt expired');
   }
+});
+
+
+test('batched verification identities match individually verified identities and share one policy read', () => {
+  const definitions = Array.from({ length: 35 }, (_, i) => ({
+    ...policy.checks[0], id: `check-${i}`, dependsOn: i ? [`check-${i - 1}`] : [],
+  }));
+  let policyReads = 0;
+  const current = { ...policy, checks: definitions, get securityPolicyVersion() { policyReads++; return '1'; } };
+  const ids = definitions.map(({ id }) => id).reverse();
+  const expected = ids.map(id => [id, verificationIdentity(candidate, current, id)]);
+  policyReads = 0;
+  assert.deepEqual([...verificationIdentities(candidate, current, ids)], expected);
+  assert.equal(policyReads, 2, 'one policy validation and one canonical policy hash');
+  assert.throws(() => verificationIdentities(candidate, current, ['missing']), /not required/);
+  const changed = { ...current, securityPolicyVersion: '2' };
+  assert.notEqual(verificationIdentities(candidate, changed, ids).get(ids[0]), expected[0][1]);
 });
