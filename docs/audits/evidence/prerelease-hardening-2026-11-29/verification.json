@@ -1,0 +1,218 @@
+{
+  "repository": "kujolang/source",
+  "branch": "codex/agent-native-integration",
+  "startingSha": "376649965a96b362859b5c5f66c30caa300dc936",
+  "verifiedImplementationSha": "bca7c52bd14f9172e3fe46954cf6c1a00f68b50b",
+  "implementationCommits": [
+    "60858555cd6e517405d4452567d4501f50b0bb21 fix: enforce secret lease admission and failure cleanup",
+    "99d9079dfd5b3695e34024f74e7d50525a44e835 fix: bound workflow inputs and commit complete dispatches atomically",
+    "bca7c52bd14f9172e3fe46954cf6c1a00f68b50b fix: isolate explicit Source credentials from Git helpers"
+  ],
+  "environment": {
+    "node": "26.12.1",
+    "gitFinal": "2.42.0",
+    "gitBaseline": "2.50.1 (Apple Git-155)",
+    "postgres": "14.20 (Homebrew)",
+    "platform": "macOS",
+    "testDatabase": "owned disposable source_prerelease_20261129"
+  },
+  "findingsResolved": [
+    "PRE-01",
+    "PRE-02",
+    "PRE-03",
+    "PRE-04",
+    "PRE-05",
+    "PRE-06",
+    "PRE-07",
+    "PRE-08",
+    "PRE-09",
+    "PRE-10",
+    "PRE-11",
+    "PRE-12"
+  ],
+  "checks": [
+    {
+      "command": "PATH=\"/usr/bin:$PATH\" GIT_CONFIG_COUNT=1 GIT_CONFIG_KEY_0=credential.helper GIT_CONFIG_VALUE_0='' GIT_TERMINAL_PROMPT=0 npm test",
+      "status": "baseline: existing 120-second planner timeout",
+      "log": "audit-results/prerelease-2026-11-29/baseline.log",
+      "sha256": "1114293a3161714d878ae6b3d79db718cc72645d54fff5f3966e893269f7e0f5",
+      "totals": {
+        "tests": 438,
+        "pass": 397,
+        "fail": 0,
+        "cancelled": 1,
+        "skipped": 40
+      }
+    },
+    {
+      "command": "node --test tests/prerelease-hardening.test.js",
+      "status": "expected failures before fixes; test cases subsequently split by subsystem",
+      "log": "audit-results/prerelease-2026-11-29/regressions-before.log",
+      "sha256": "ee3f452d038ef860447e4bf9e3fce0101819cf7a8dd1e9c4509e8d494e33f752",
+      "totals": {
+        "tests": 12,
+        "pass": 1,
+        "fail": 11,
+        "cancelled": 0,
+        "skipped": 0
+      }
+    },
+    {
+      "command": "node --test --test-name-pattern='explicit larger batch' tests/integration-planner.test.js",
+      "status": "passed without changing the test or timeout, using installed Git 2.42.0",
+      "log": "audit-results/prerelease-2026-11-29/planner-host-check.log",
+      "sha256": "85becad5e034766b91ccfb1d2329a5147615bae8d637c103da424ca897229912",
+      "totals": {
+        "tests": 1,
+        "pass": 1,
+        "fail": 0,
+        "cancelled": 0,
+        "skipped": 0
+      }
+    },
+    {
+      "command": "SOURCE_TEST_DATABASE_URL='postgresql:///source_prerelease_20261129?host=/tmp' node --test --test-name-pattern='event IDs|Postgres dispatch' tests/prerelease-hardening.test.js tests/prerelease-postgres-live.test.js",
+      "status": "expected failures before final event-ID/queue-depth fixes",
+      "log": "audit-results/prerelease-2026-11-29/final-gaps-before.log",
+      "sha256": "c6060867d4fadc2d83a5ba80676925199eacadc109dd9b8057cc6e40278652a4",
+      "totals": {
+        "tests": 2,
+        "pass": 0,
+        "fail": 2,
+        "cancelled": 0,
+        "skipped": 0
+      }
+    },
+    {
+      "command": "SOURCE_TEST_DATABASE_URL='postgresql:///source_prerelease_20261129?host=/tmp' node --test tests/prerelease-hardening.test.js tests/prerelease-postgres-live.test.js",
+      "status": "passed; cases subsequently split by subsystem",
+      "log": "audit-results/prerelease-2026-11-29/final-gaps-after.log",
+      "sha256": "b953f4d6bacb81a7ae396014d73f5dbd2fea66c38d6662799da5e4749c7269ab",
+      "totals": {
+        "tests": 17,
+        "pass": 17,
+        "fail": 0,
+        "cancelled": 0,
+        "skipped": 0
+      }
+    },
+    {
+      "command": "GIT_CONFIG_COUNT=1 GIT_CONFIG_KEY_0=credential.helper GIT_CONFIG_VALUE_0='' GIT_TERMINAL_PROMPT=0 npm test",
+      "status": "passed with explicit default-suite skips",
+      "log": "audit-results/prerelease-2026-11-29/full-verified.log",
+      "sha256": "e307ff632456f939b3bc48890c1972d77e8f3a612b368ee49456723a2a788ed5",
+      "totals": {
+        "tests": 455,
+        "pass": 414,
+        "fail": 0,
+        "cancelled": 0,
+        "skipped": 41
+      }
+    },
+    {
+      "command": "SOURCE_TEST_DATABASE_URL='postgresql:///source_prerelease_20261129?host=/tmp' GIT_CONFIG_COUNT=1 GIT_CONFIG_KEY_0=credential.helper GIT_CONFIG_VALUE_0='' GIT_TERMINAL_PROMPT=0 npm run test:postgres",
+      "status": "passed",
+      "log": "audit-results/prerelease-2026-11-29/postgres-verified.log",
+      "sha256": "fa2120380cf46698cc4e7b1374e855d0d002bf348cdc97701cf6655bc39878fa",
+      "totals": {
+        "tests": 31,
+        "pass": 31,
+        "fail": 0,
+        "cancelled": 0,
+        "skipped": 0
+      }
+    },
+    {
+      "command": "SOURCE_TEST_DATABASE_URL='postgresql:///source_prerelease_20261129?host=/tmp' GIT_CONFIG_COUNT=1 GIT_CONFIG_KEY_0=credential.helper GIT_CONFIG_VALUE_0='' GIT_TERMINAL_PROMPT=0 npm run test:integration",
+      "status": "passed mandatory no-skip gate",
+      "log": "audit-results/prerelease-2026-11-29/integration.log",
+      "sha256": "c064c975b3d550463680da18057df548ab8808ee767a632cef219b85f1303d85",
+      "totals": {
+        "tests": 25,
+        "pass": 25,
+        "fail": 0,
+        "cancelled": 0,
+        "skipped": 0
+      }
+    },
+    {
+      "command": "SOURCE_TEST_DATABASE_URL='postgresql:///source_prerelease_20261129?host=/tmp' node --test tests/backup.test.js",
+      "status": "passed live PostgreSQL backup and restore",
+      "log": "audit-results/prerelease-2026-11-29/backup-live.log",
+      "sha256": "a2d680aafc504cfc93b5305366eb023081d4efb0dcdce8602e076546392780a0",
+      "totals": {
+        "tests": 6,
+        "pass": 6,
+        "fail": 0,
+        "cancelled": 0,
+        "skipped": 0
+      }
+    },
+    {
+      "command": "npm run test:cloudflare",
+      "status": "passed",
+      "log": "audit-results/prerelease-2026-11-29/cloudflare.log",
+      "sha256": "4cf963ca82db24027f22e5859381e6d7ba523312c3f8de8baf7e223c13d0431e",
+      "totals": {
+        "tests": 6,
+        "pass": 6,
+        "fail": 0,
+        "cancelled": 0,
+        "skipped": 0
+      }
+    },
+    {
+      "command": "npm run lint",
+      "status": "passed: 138 JavaScript files",
+      "log": "audit-results/prerelease-2026-11-29/lint.log",
+      "sha256": "79db9db89f17e40dff38ef5b4633b6516e7a6ad8001327edce1cd8a370dbd3ba"
+    },
+    {
+      "command": "npm run format:check",
+      "status": "passed",
+      "log": "audit-results/prerelease-2026-11-29/format.log",
+      "sha256": "b8089469d07361a635cef3f6f1107f870a3b6a27b658dc1fc74b358381b4e8a6"
+    },
+    {
+      "command": "npm audit --omit=dev --audit-level=high",
+      "status": "passed: zero vulnerabilities reported",
+      "log": "audit-results/prerelease-2026-11-29/dependency-audit.log",
+      "sha256": "27f25c80936b860c29523c446ef4d6c6759eace22d1b06b656e7070de8348b1f"
+    },
+    {
+      "command": "npm audit --prefix cloudflare/artifacts-bootstrap --audit-level=high",
+      "status": "passed: zero vulnerabilities reported",
+      "log": "audit-results/prerelease-2026-11-29/cloudflare-audit.log",
+      "sha256": "27f25c80936b860c29523c446ef4d6c6759eace22d1b06b656e7070de8348b1f"
+    },
+    {
+      "command": "npm run demo:contest",
+      "status": "passed local scripted clients; not new agent capacity evidence",
+      "log": "audit-results/prerelease-2026-11-29/contest.log",
+      "sha256": "6ec1defaa027ab41bcbd0e4b69c5953eb97eb5440bf41820d69dff3b59078e49"
+    },
+    {
+      "command": "npm run demo:hybrid",
+      "status": "passed with emulated Artifacts binding and remote URL",
+      "log": "audit-results/prerelease-2026-11-29/hybrid.log",
+      "sha256": "71e4e749e610ee493ad363952b0b7cd1aa6cbd5404b23a7db0b0ad7c63d21b04"
+    },
+    {
+      "command": "docker info --format '{{.ServerVersion}}'",
+      "status": "unavailable: cannot connect to local Docker daemon; no container gate claim",
+      "log": "audit-results/prerelease-2026-11-29/docker-availability.log",
+      "sha256": "dcb113b60d93597bc43f31d05f5f09204cce5f7207e1f0bda7f43b1cf170ef3b"
+    }
+  ],
+  "limitations": [
+    "Default suite includes 41 optional/live environment skips; separate PostgreSQL and mandatory integration gates execute without skips.",
+    "Docker daemon unavailable; container failover and CI Node22/PostgreSQL16 gates not executed locally.",
+    "No new production throughput or agent-capacity claim; wider campaign remains paused."
+  ],
+  "cleanup": {
+    "database": "source_prerelease_20261129",
+    "dropped": true,
+    "verifiedRemainingDatabaseCount": 0
+  },
+  "crossRepositoryChanges": []
+}

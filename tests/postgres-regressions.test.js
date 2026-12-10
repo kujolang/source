@@ -1,6 +1,7 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import { PostgresStore } from '../src/postgres-store.js';
+import { JobQueue } from '../src/job-queue.js';
 
 const dsn = process.env.SOURCE_TEST_DATABASE_URL;
 
@@ -103,4 +104,93 @@ test('Postgres listing applies literal scope, unique children and cursor before 
     assert.deepEqual(await list('org_a/items', { cursor: 'z', limit: 2 }), []);
     assert.deepEqual(await list('org_🦊/items'), ['A']);
   }
+});
+
+test('durable job queue wakes on committed enqueue and cancels idle notification waits', { skip: !dsn, timeout: 15_000 }, async (t) => {
+  const schema = `source_wakeup_${process.pid}_${Date.now()}`;
+  const store = new PostgresStore({ dsn, schema });
+  t.after(async () => { await store.pool.query(`DROP SCHEMA "${schema}" CASCADE`); await store.closeAsync(); });
+  const queue = new JobQueue(store);
+  await store._ensureJobListenerAsync();
+  const wakeup = queue.waitForWork({ timeoutMs: 2_000 });
+  await queue.enqueue({ kind: 'notification-test' });
+  assert.equal(await wakeup, true);
+  const controller = new AbortController();
+  const cancelled = queue.waitForWork({ timeoutMs: 60_000, signal: controller.signal });
+  await new Promise(setImmediate);
+  assert.equal(store._jobWaiters.size, 1);
+  controller.abort();
+  assert.equal(await cancelled, false);
+  assert.equal(store._jobWaiters.size, 0);
+});
+
+test('released writer leases preserve monotonically increasing fencing tokens', { skip: !dsn }, async (t) => {
+  const schema = `source_fencing_${process.pid}_${Date.now()}`;
+  const store = new PostgresStore({ dsn, schema });
+  t.after(async () => { await store.pool.query(`DROP SCHEMA "${schema}" CASCADE`); await store.closeAsync(); });
+  const owner = 'restarted-writer';
+  const first = await store.acquireWriterLeaseAsync({ owner });
+  assert.equal(await store.releaseWriterLeaseAsync({ owner, fencingToken: first.fencingToken }), true);
+  assert.equal(await store.releaseWriterLeaseAsync({ owner, fencingToken: first.fencingToken }), false);
+  const next = await store.acquireWriterLeaseAsync({ owner });
+  assert.ok(next.fencingToken > first.fencingToken);
+  assert.equal(await store.releaseWriterLeaseAsync({ owner, fencingToken: first.fencingToken }), false);
+  assert.equal(await store.renewWriterLeaseAsync({ owner, fencingToken: first.fencingToken }), null);
+  assert.equal((await store.assertWriterLeaseAsync({ owner, fencingToken: next.fencingToken })).fencingToken, next.fencingToken);
+});
+
+
+test('unpaginated work lists span bulk limits and native artifacts share transaction rollback', { skip: !dsn }, async t => {
+  const { Source } = await import('../src/source.js');
+  const schema = `source_bulk_${process.pid}_${Date.now()}`;
+  const store = new PostgresStore({ dsn, schema });
+  t.after(async () => { await store.pool.query(`DROP SCHEMA "${schema}" CASCADE`); await store.closeAsync(); });
+  await store.pool.query(`INSERT INTO "${schema}".records(path,kind,json) SELECT 'orgs/O1/projects/P1/work/W' || lpad(n::text,5,'0') || '.json','work',jsonb_build_object('id',n) FROM generate_series(1,2505) n`);
+  const source = new Source('/unused-bulk-test', { store });
+  const all = await source.listWorkAsync('O1', 'P1');
+  assert.equal(all.length, 2505); assert.equal(all[0].id, 1); assert.equal(all.at(-1).id, 2505);
+  assert.deepEqual((await source.listWorkAsync('O1', 'P1', { cursor: 'W01001', limit: 2 })).map(x => x.id), [1002,1003]);
+  let hash;
+  await assert.rejects(store.transactionAsync(async () => {
+    ({ hash } = await store.putArtifactAsync(Buffer.from('rollback-native-bytes')));
+    assert.deepEqual(await store.getArtifactAsync(hash), Buffer.from('rollback-native-bytes'));
+    throw new Error('roll back artifact');
+  }), /roll back artifact/);
+  assert.equal(await store.getArtifactAsync(hash), null);
+});
+
+
+test('bounded work relationship rewrites preserve set semantics and roll back a later chunk', { skip: !dsn }, async (t) => {
+  const schema = `source_relationships_${process.pid}_${Date.now()}`;
+  const store = new PostgresStore({ dsn, schema });
+  t.after(async () => { await store.pool.query(`DROP SCHEMA "${schema}" CASCADE`); await store.closeAsync(); });
+  const project = 'orgs/O1/projects/P1';
+  const workPath = `${project}/work/W1.json`;
+  await store.writeJsonAsync('orgs/O1/org.json', { id: 'O1' });
+  await store.writeJsonAsync(`${project}/project.json`, { id: 'P1' });
+  await store.writeJsonAsync('principals/U1.json', { id: 'U1', name: 'Fixture', type: 'agent' });
+  await store.writeJsonAsync(workPath, { id: 'W1', requester: 'U1' });
+  await store.writeJsonAsync(`${project}/changes/C1.json`, { id: 'C1', workId: 'W1' });
+  const decisions = Array.from({ length: 1_002 }, (_, i) => `D${i}`);
+  decisions[1000] = "D-special'\id";
+  await store.pool.query(`INSERT INTO "${schema}".decisions (id, org_id, project_id, change_id, decider_id, json)
+    SELECT id, 'O1', 'P1', 'C1', 'U1', jsonb_build_object('id', id) FROM unnest($1::text[]) AS ids(id)`, [decisions]);
+  const run = store._runAsync.bind(store);
+  let inserts = 0;
+  store._runAsync = (sql) => {
+    if (sql.startsWith(`INSERT INTO "${schema}"."work_decisions"`)) inserts++;
+    return run(sql);
+  };
+  const work = { id: 'W1', requester: 'U1', decisions: [...decisions, decisions[0]] };
+  await store.writeJsonAsync(workPath, work);
+  assert.equal(inserts, 2);
+  const projected = async () => (await store.pool.query(`SELECT decision_id FROM "${schema}".work_decisions ORDER BY decision_id COLLATE "C"`)).rows.map(row => row.decision_id);
+  assert.deepEqual(await projected(), [...decisions].sort());
+  const last = await store.listReplicationEventsAsync();
+  await assert.rejects(store.writeJsonAsync(workPath, { ...work, decisions: [...decisions, 'unknown'] }), { code: '23503' });
+  assert.deepEqual(await store.readJsonAsync(workPath), work);
+  assert.deepEqual(await projected(), [...decisions].sort());
+  assert.deepEqual((await store.listReplicationEventsAsync({ afterSeq: last.nextCursor })).events, []);
+  await store.writeJsonAsync(workPath, { ...work, decisions: [] });
+  assert.deepEqual(await projected(), []);
 });

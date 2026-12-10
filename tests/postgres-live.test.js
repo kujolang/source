@@ -112,7 +112,7 @@ test('Postgres async lifecycle and HTTP burst remain correct under a configurabl
       jobs: [
         { kind: 'agent.batch.bulk', payload: { index: 1 }, orgId: org.id, projectId: project.id, dedupeKey: 'batch-event-1' },
         { kind: 'agent.batch.bulk', payload: { index: 2 }, orgId: org.id, projectId: project.id, dedupeKey: 'batch-event-2' },
-        { kind: 'agent.batch.bulk', payload: { index: 3 }, orgId: org.id, projectId: project.id, dedupeKey: 'batch-event-1' },
+        { kind: 'agent.batch.bulk', payload: { index: 1 }, orgId: org.id, projectId: project.id, dedupeKey: 'batch-event-1' },
       ],
       maxQueueDepth: 100,
     });
@@ -151,6 +151,7 @@ test('Postgres async lifecycle and HTTP burst remain correct under a configurabl
     assert.equal(dispatchedJobs.filter((job) => job.status === 'deduplicated').length, 19);
     const workflowJob = (await src.jobs.claim({ workerId: 'workflow-worker', limit: 1 }))[0];
     assert.equal(workflowJob.id, dispatchedJobs[0].id);
+    assert.equal(workflowJob.dedupeKey, `${org.id}:${project.id}:${workflow.id}:push-1:0`);
     await src.jobs.complete({ id: workflowJob.id, workerId: 'workflow-worker', leaseToken: workflowJob.leaseToken, result: { ok: true } });
     const dependentWorkflow = await src.createWorkflowAsync({
       orgId: org.id,

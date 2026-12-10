@@ -1,0 +1,79 @@
+{
+  "date": "2026-11-29",
+  "implementation": "df7d66ab5150aa4a9f31e5d584d7ef9706885188",
+  "mode": "review",
+  "initialBaseline": "failed: missing installed js-yaml; resolved by npm ci --ignore-scripts",
+  "fullSuite": {
+    "pass": 389,
+    "skip": 39,
+    "fail": 0,
+    "total": 428
+  },
+  "postgresSuite": {
+    "pass": 27,
+    "skip": 0,
+    "fail": 0
+  },
+  "lint": "passed, 129 JS files",
+  "probeSyntax": "five node --check commands passed",
+  "probes": "all five completed with assertions passing",
+  "disposableDatabase": "source_perf_review_20261129 dropped after checks",
+  "limits": [
+    "No implementation speedup measured",
+    "No new end-to-end concurrent agent capacity run",
+    "Postgres suite includes its existing lifecycle fixture; not 1000 concurrent agents",
+    "Container and live cloud deployment checks not rerun"
+  ],
+  "logs": [
+    {
+      "file": "baseline.log",
+      "sha256": "babb2799047d3c784bc0d90c554f57e550134eeaf9b0ffb6a10b215bcd4c1f99",
+      "bytes": 64359
+    },
+    {
+      "file": "install.log",
+      "sha256": "14fad143716a3e60cb651fbcf42aff1c6348aa1922ea351d83b760c1ffe5cbdc",
+      "bytes": 285
+    },
+    {
+      "file": "baseline-installed.log",
+      "sha256": "8f14383153b270b242489dc1039cf86cc313ba07cb744fbee394e431f3453aff",
+      "bytes": 54539
+    },
+    {
+      "file": "lint.log",
+      "sha256": "5708f7cd5f3715a14c5121664fac499afb4590486e769498eb33ccbb3b32d4eb",
+      "bytes": 234
+    },
+    {
+      "file": "postgres.log",
+      "sha256": "2a501a3e3cbb8ddd4e70c8931f84752f7c9d66690a451bd8c6b3fae89c11f078",
+      "bytes": 22993
+    },
+    {
+      "file": "cpu.log",
+      "sha256": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855",
+      "bytes": 0
+    },
+    {
+      "file": "storage.log",
+      "sha256": "90d6c1a23b940ea569dec15b737880407dbdcbbd3192b487a03dd66a214c6818",
+      "bytes": 686
+    },
+    {
+      "file": "planner.log",
+      "sha256": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855",
+      "bytes": 0
+    },
+    {
+      "file": "broker.log",
+      "sha256": "f1d9a50ac0b6d9be66adf48e2c976084ada2f70604720325c0f7bed9f936b346",
+      "bytes": 138
+    },
+    {
+      "file": "resources.log",
+      "sha256": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855",
+      "bytes": 0
+    }
+  ]
+}

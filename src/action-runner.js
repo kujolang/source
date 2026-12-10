@@ -11,6 +11,7 @@ import { mkdir, mkdtemp, readFile, writeFile, readdir, rm, stat } from 'node:fs/
 import path from 'node:path';
 import { pathToFileURL } from 'node:url';
 import { Semaphore } from './concurrency.js';
+import { GITHUB_ACTION_JOB_KIND, workflowJobKey } from './job-queue.js';
 import { removeRuntimeContainer, acknowledgeExecutionCleanup, assertExecutionAdmission, prepareExecutionAttempt, updateExecutionAttempt, workspaceIdentity } from './execution-attempts.js';
 export { removeRuntimeContainer } from './execution-attempts.js';
 
@@ -67,6 +68,10 @@ export class SecretLeaseBroker {
     this.audit = audit;
     this.healthCheck = typeof healthCheck === 'function' ? healthCheck : null;
     this.revokeLease = typeof revoke === 'function' ? revoke : null;
+    for (const [name, value] of Object.entries({ leaseMs, maxActiveLeases })) {
+      if (!Number.isFinite(Number(value))) throw new Error(`${name} must be finite`);
+    }
+    this.pendingLeases = 0;
     this.leaseMs = Math.min(60 * 60_000, Math.max(1_000, Math.trunc(leaseMs)));
     this.maxActiveLeases = Math.min(100_000, Math.max(1, Math.trunc(maxActiveLeases)));
     this.activeLeases = new Map();
@@ -95,32 +100,58 @@ export class SecretLeaseBroker {
 
   metrics() {
     this._pruneLeases();
-    return { ...this.counters, activeLeases: this.activeLeases.size, maxActiveLeases: this.maxActiveLeases };
+    return { ...this.counters, activeLeases: this.activeLeases.size, pendingLeases: this.pendingLeases, maxActiveLeases: this.maxActiveLeases };
   }
 
   async issue(payload, job) {
-    const resolvedIdentity = typeof this.identity === 'function' ? await this.identity(payload, job) : this.identity;
-    if (typeof resolvedIdentity !== 'string' || !resolvedIdentity || resolvedIdentity.length > 256) throw new Error('secret broker identity is invalid');
     const requested = payload?.parameters?.secretRefs ?? payload?.parameters?.secrets ?? [];
     if (!Array.isArray(requested) || requested.length > 64 || requested.some((reference) => typeof reference !== 'string' || !reference || reference.length > 256)) throw new Error('secret references are invalid');
-    const issuedAt = new Date();
-    const expiresAt = new Date(issuedAt.getTime() + this.leaseMs).toISOString();
-    this._pruneLeases(issuedAt.getTime());
-    if (this.activeLeases.size >= this.maxActiveLeases) throw new Error('secret broker lease capacity exhausted');
+    const references = [...requested];
+    this._pruneLeases();
+    if (this.activeLeases.size + this.pendingLeases >= this.maxActiveLeases) throw new Error('secret broker lease capacity exhausted');
+    this.pendingLeases += 1;
+    let pending = true;
+    let resolvedIdentity, issuedAt, expiresAt, lease;
+    let providerStarted = false;
     const leaseId = randomBytes(24).toString('hex');
+    const releasePending = () => { if (pending) { pending = false; this.pendingLeases -= 1; } };
     try {
-      const supplied = await this.resolve({ identity: resolvedIdentity, references: requested, payload, job, expiresAt, leaseId });
+      resolvedIdentity = typeof this.identity === 'function' ? await this.identity(payload, job) : this.identity;
+      if (typeof resolvedIdentity !== 'string' || !resolvedIdentity || resolvedIdentity.length > 256) throw new Error('secret broker identity is invalid');
+      issuedAt = new Date();
+      expiresAt = new Date(issuedAt.getTime() + this.leaseMs).toISOString();
+      lease = { identity: resolvedIdentity, jobId: String(job?.id || ''), references, expiresAt };
+      providerStarted = true;
+      const supplied = await this.resolve({ identity: resolvedIdentity, references: [...references], payload, job, expiresAt, leaseId });
+      if (supplied?.expiresAt != null) {
+        const providerExpiry = Date.parse(supplied.expiresAt);
+        if (!Number.isFinite(providerExpiry) || providerExpiry <= Date.now() || providerExpiry > Date.parse(expiresAt)) throw new Error('secret provider lease expiry is invalid');
+        expiresAt = new Date(providerExpiry).toISOString();
+        lease.expiresAt = expiresAt;
+      }
       const environment = supplied?.env && typeof supplied.env === 'object' ? supplied.env : supplied;
       const safe = safeEnvironment(environment);
-      this.activeLeases.set(leaseId, { identity: resolvedIdentity, jobId: String(job?.id || ''), references: requested, expiresAt });
+      if (Date.now() >= Date.parse(expiresAt)) throw new Error('secret lease expired during issuance');
+      await this.audit({ event: 'secret_lease_issued', leaseId, ...lease, issuedAt: issuedAt.toISOString(), keyCount: Object.keys(safe).length });
+      if (Date.now() >= Date.parse(expiresAt)) throw new Error('secret lease expired during issuance');
+      this.activeLeases.set(leaseId, lease);
+      releasePending();
       this.counters.issued += 1;
-      await this.audit({ event: 'secret_lease_issued', leaseId, identity: resolvedIdentity, jobId: String(job?.id || ''), references: requested, issuedAt: issuedAt.toISOString(), expiresAt, keyCount: Object.keys(safe).length });
       return { env: safe, leaseId };
     } catch (error) {
       this.counters.denied += 1;
-      await Promise.resolve(this.audit({ event: 'secret_lease_denied', identity: resolvedIdentity, jobId: String(job?.id || ''), references: requested, issuedAt: issuedAt.toISOString(), reason: error?.message ? 'provider_error' : 'provider_failure' })).catch(() => {});
+      if (providerStarted) {
+        // A provider may grant credentials before its response/audit fails.
+        // Retain failed cleanup for operator revocation and capacity accounting.
+        this.activeLeases.set(leaseId, lease);
+        releasePending();
+        if (this.revokeLease) {
+          try { await this.revoke(leaseId, 'issuance_failed'); } catch { /* tracked until revoked or expired */ }
+        }
+      }
+      await Promise.resolve().then(() => this.audit({ event: 'secret_lease_denied', leaseId, identity: resolvedIdentity, jobId: String(job?.id || ''), references, issuedAt: issuedAt?.toISOString(), reason: 'provider_error' })).catch(() => {});
       throw error;
-    }
+    } finally { releasePending(); }
   }
 
   async get(payload, job) {
@@ -212,7 +243,7 @@ export class HttpSecretProvider {
       const providerExpiry = Date.parse(body.expiresAt);
       const requestedExpiry = Date.parse(expiresAt);
       if (!Number.isFinite(providerExpiry) || providerExpiry <= Date.now() || providerExpiry > requestedExpiry) throw new Error('secret provider lease expiry is invalid');
-      return { env: body.env };
+      return { env: body.env, expiresAt: body.expiresAt };
     } finally { clearTimeout(timer); }
   }
 
@@ -642,6 +673,15 @@ export function createGitHubActionsHandler({ runner, workspaceForJob, workspaceM
     signal?.throwIfAborted();
     const parameters = payload?.parameters;
     if (!parameters) throw new Error('workflow job parameters are missing');
+    if (job?.kind === GITHUB_ACTION_JOB_KIND) {
+      // Older queue entries can predate the enqueue check. The store's
+      // scheduler key, unlike payload metadata, comes from the dispatch path.
+      const { workflowId, eventId, step } = payload;
+      if (!job.orgId || !job.projectId || !workflowId || !eventId || !Number.isInteger(step) || step < 0
+        || job.dedupeKey !== workflowJobKey(job.orgId, job.projectId, workflowId, eventId, step)) {
+        throw new Error('GitHub Actions job lacks workflow dispatch provenance');
+      }
+    }
     const workspace = workspaceManager
       ? await workspaceManager.acquire(job)
       : await workspaceForJob(payload, job);

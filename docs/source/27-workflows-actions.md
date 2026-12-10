@@ -34,10 +34,28 @@ Dispatch is durable and multi-node safe. Each step becomes a Postgres queue job
 with the workflow version, event ID, event input, and step number in its
 payload. GitHub `needs` dependencies are validated as an acyclic graph and are
 stored as durable job dependencies; a dependent job cannot be claimed until
-every prerequisite completes. The event ID is the idempotency key: repeated
+every prerequisite completes. The event ID is the idempotency key (an explicit string of 1–120 characters): repeated
 webhook or agent delivery returns the original job instead of creating duplicate
 work. Queue depth, payload, attempts, leases, and worker concurrency remain
-bounded by the same controls as direct jobs.
+bounded by the same controls as direct jobs. Dispatch checks the complete workflow
+catalog and aggregate fanout before enqueueing. PostgreSQL commits all matching
+workflow batches and the dispatch audit together: a later queue-capacity or audit
+failure rolls back the whole dispatch. Retry with the same event ID to retain
+idempotency after an uncertain response.
+
+YAML imports reject cyclic aliases and bound the expanded document to 1,000,000
+JSON bytes, 100,000 visited values and 64 nesting levels. Ordinary shared aliases
+remain supported. Oversized execution commands, action references, runner names
+and dependency lists are rejected rather than truncated. Job payloads retain the
+16 KiB limit; dispatch event payloads retain the 64 KiB limit. Complexity bounds
+also apply to programmatic payloads before serialization. These inputs must be
+plain JSON data.
+
+The generic single and batch enqueue APIs reserve `github.actions.job` for
+workflow dispatch. Define or import the workflow and dispatch it with the
+corresponding capability. The built-in worker checks the persisted dispatch
+key on queued GitHub Actions jobs before acquiring a workspace or requesting
+secrets. Jobs previously created by the workflow dispatcher keep their keys.
 
 Execution is deliberately separated from dispatch. Operators register safe
 handlers in `SourceWorker`; workflow content is untrusted data and never
@@ -98,6 +116,12 @@ secret system and revocation policy. Worker bootstrap can load that adapter with
 `--secret-lease-ms` bounds each lease. Completed action jobs revoke their lease
 before the workspace is released; a provider that cannot revoke is rejected by
 worker bootstrap.
+The lease cap includes pending identity/provider/audit requests, so concurrent
+issuance cannot bypass it. Failed issuance attempts provider revocation; an
+unrevoked grant remains tracked until revocation or expiry. Issuance never
+returns a lease that expired during provider or audit work. If the provider
+returns a shorter expiry, that expiry governs tracking and audit metadata.
+`metrics()` includes `pendingLeases` alongside active leases.
 Worker startup calls the provider health check and fails closed before claiming
 jobs when it is unavailable or unhealthy.
 The HTTP server accepts the same broker through `createServer({ secretBroker })`;

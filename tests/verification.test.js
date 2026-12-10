@@ -1,7 +1,7 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import { digest } from '../src/integration-planner.js';
-import { validateVerificationPolicy, verificationIdentity, createVerificationReceipt, evaluateVerification } from '../src/verification.js';
+import { validateVerificationPolicy, verificationIdentity, verificationIdentities, createVerificationReceipt, evaluateVerification } from '../src/verification.js';
 
 const candidate = { id: 'a'.repeat(64), headCommit: 'b'.repeat(40), tree: 'c'.repeat(40) };
 const policy = { version: '1', securityPolicyVersion: '1', checks: [{
@@ -69,4 +69,60 @@ test('producer and original execution metadata must match independently of artif
   assert.throws(() => createVerificationReceipt({ ...args, execution: { ...saved.execution, finishedAt: 20_000 } }), /time/);
   assert.throws(() => validateVerificationPolicy({ ...policy, checks: [] }), /1-100/);
   assert.notEqual(digest(policy), digest({ ...policy, version: '2' }));
+});
+
+
+test('many selected checks hash each receipt once and preserve latest failure ties', () => {
+  const multi = structuredClone(policy);
+  multi.checks = Array.from({ length: 20 }, (_, i) => ({ ...multi.checks[0], id: `check-${i}` }));
+  const receipts = multi.checks.flatMap((check) => ['pass', 'fail'].map(status => {
+    const execution = { ...receipt(status).execution, identity: verificationIdentity(candidate, multi, check.id) };
+    return createVerificationReceipt({ candidate, policy: multi, checkId: check.id, producer: { id: 'verifier', type: 'service' }, execution, artifactRef: { hash: 'd'.repeat(64) }, now: 10000 });
+  }));
+  let visits = 0;
+  const observed = receipts.map(r => Object.defineProperty({ ...r }, 'version', { enumerable: true, get() { visits++; return r.version; } }));
+  const result = evaluateVerification({ candidate, policy: multi, receipts: observed, now: 11000 });
+  assert.equal(visits, receipts.length);
+  assert.equal(result.ok, false);
+  assert.ok(result.checks.every(check => check.reason === 'latest execution fail'));
+  assert.deepEqual(result, evaluateVerification({ candidate, policy: multi, receipts: [...receipts].reverse(), now: 11000 }));
+});
+
+test('verification selects the same receipt as stable precedence ordering without sorting history', () => {
+  const base = receipt();
+  let seed = 123;
+  const receipts = Array.from({ length: 1000 }, (_, i) => {
+    seed = (seed * 1664525 + 1013904223) >>> 0;
+    const { id, recordedAt, ...content } = base;
+    content.execution = { ...content.execution, finishedAt: 9900 + seed % 100, status: ['pass', 'fail', 'cancelled'][i % 3] };
+    content.artifactRef = { hash: i.toString(16).padStart(64, '0') };
+    content.producer = i % 7 ? 'verifier' : 'untrusted';
+    return { ...content, recordedAt: i % 5, id: digest(content) };
+  });
+  const compare = (a, b) => b.execution.finishedAt - a.execution.finishedAt || Number(a.execution.status === 'pass') - Number(b.execution.status === 'pass') || b.recordedAt - a.recordedAt || a.id.localeCompare(b.id);
+  for (const ordered of [receipts, [...receipts].reverse()]) {
+    const expected = ordered.filter(r => r.producer === 'verifier').sort(compare)[0];
+    const result = evaluateVerification({ candidate, policy, receipts: ordered, now: 11000 });
+    assert.equal(result.checks[0].receiptId, expected.id);
+    assert.equal(result.ok, expected.execution.status === 'pass');
+    const expired = ordered.map(r => { const { id, recordedAt, ...content } = r; content.expiresAt = 10000; return { ...content, recordedAt, id: digest(content) }; });
+    assert.equal(evaluateVerification({ candidate, policy, receipts: expired, now: 11000 }).checks[0].reason, 'receipt expired');
+  }
+});
+
+
+test('batched verification identities match individually verified identities and share one policy read', () => {
+  const definitions = Array.from({ length: 35 }, (_, i) => ({
+    ...policy.checks[0], id: `check-${i}`, dependsOn: i ? [`check-${i - 1}`] : [],
+  }));
+  let policyReads = 0;
+  const current = { ...policy, checks: definitions, get securityPolicyVersion() { policyReads++; return '1'; } };
+  const ids = definitions.map(({ id }) => id).reverse();
+  const expected = ids.map(id => [id, verificationIdentity(candidate, current, id)]);
+  policyReads = 0;
+  assert.deepEqual([...verificationIdentities(candidate, current, ids)], expected);
+  assert.equal(policyReads, 2, 'one policy validation and one canonical policy hash');
+  assert.throws(() => verificationIdentities(candidate, current, ['missing']), /not required/);
+  const changed = { ...current, securityPolicyVersion: '2' };
+  assert.notEqual(verificationIdentities(candidate, changed, ids).get(ids[0]), expected[0][1]);
 });

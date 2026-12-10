@@ -40,7 +40,15 @@ async function fixture(t) {
 test('ten concurrent Git clients assemble a deterministic candidate with complete ancestry', async (t) => {
   const { base, bare, planner, proposal } = await fixture(t);
   const proposals = await Promise.all(Array.from({ length: 10 }, (_, i) => proposal(`agent-${i}`, (cwd) => writeFile(path.join(cwd, `feature-${i}`), `${i}\n`))));
+  const gitCommand = planner.git.bind(planner);
+  const inspected = [];
+  planner.git = (args, ...options) => {
+    if (args[0] === 'cat-file') inspected.push(args[2]);
+    return gitCommand(args, ...options);
+  };
   const first = await planner.assemble({ baseCommit: base, proposals });
+  assert.equal(inspected.length, 11);
+  assert.equal(new Set(inspected).size, 11);
   const second = await planner.assemble({ baseCommit: base, proposals: [...proposals].reverse() });
   assert.deepEqual(first, second);
   assert.equal(first.candidate.proposals.length, 10);
@@ -118,8 +126,9 @@ test('rename/delete conflicts use Git semantics; shared dependency domains requi
   assert.equal(conflict.conflicts.length, 1);
   const a = await proposal('a', (cwd) => writeFile(path.join(cwd, 'api.txt'), 'a'));
   const b = await proposal('b', (cwd) => writeFile(path.join(cwd, 'consumer.txt'), 'b'));
-  const combined = await planner.assemble({ baseCommit: base, proposals: [a, b], dependencyGroups: [['api.txt', 'consumer.txt']] });
-  assert.equal(combined.risks[0].sharedDependencyGroups.length, 1);
+  const dependencyGroups = [['api.txt', 'consumer.txt'], ['elsewhere'], ['consumer', 'api'], ['api.txt', 'consumer.txt']];
+  const combined = await planner.assemble({ baseCommit: base, proposals: [a, b], dependencyGroups });
+  assert.deepEqual(combined.risks[0].sharedDependencyGroups, [dependencyGroups[0], dependencyGroups[2], dependencyGroups[3]]);
   assert.ok(combined.candidate.requiredVerification.includes('integration'));
   const exclusive = await planner.assemble({ baseCommit: base, proposals: [a, b], exclusivePaths: [''] }).catch((error) => error);
   assert.match(exclusive.message, /exclusive paths/);
@@ -181,7 +190,7 @@ test('independent-head discovery preserves exact reports while avoiding pairwise
   const f = await fixture(t);
   const proposals = await Promise.all(Array.from({ length: 10 }, (_, i) => f.proposal(`independent-${i}`, (cwd) => writeFile(path.join(cwd, `independent-${i}`), `${i}`))));
   const reference = new IntegrationPlanner(f.bare);
-  reference.independentHeads = async () => new Set(); // Retain the original all-pairs inference path.
+  reference.ancestryIndex = async () => null; reference.independentHeads = async () => new Set(); // Retain the original all-pairs inference path.
   let actualCalls = 0; let referenceCalls = 0;
   const actualAncestor = f.planner.ancestor.bind(f.planner), referenceAncestor = reference.ancestor.bind(reference);
   f.planner.ancestor = (...args) => { actualCalls++; return actualAncestor(...args); };
@@ -189,7 +198,7 @@ test('independent-head discovery preserves exact reports while avoiding pairwise
   const input = { baseCommit: f.base, proposals };
   assert.deepEqual(await f.planner.assemble(input), await reference.assemble(input));
   assert.equal(referenceCalls, 100);
-  assert.equal(actualCalls, 10, 'only each proposal base/history check remains');
+  assert.equal(actualCalls, 0, 'batch graph replaces all pairwise ancestry checks');
 });
 
 test('maximal-head pruning preserves dependent histories, duplicates and explicit dependency failures', async (t) => {
@@ -197,7 +206,7 @@ test('maximal-head pruning preserves dependent histories, duplicates and explici
   const parent = await f.proposal('parent', cwd => writeFile(path.join(cwd, 'parent'), 'parent'));
   const child = await f.proposal('child', cwd => writeFile(path.join(cwd, 'child'), 'child'), parent.headCommit);
   const sibling = await f.proposal('sibling', cwd => writeFile(path.join(cwd, 'sibling'), 'sibling'));
-  const reference = new IntegrationPlanner(f.bare); reference.independentHeads = async () => new Set();
+  const reference = new IntegrationPlanner(f.bare); reference.ancestryIndex = async () => null; reference.independentHeads = async () => new Set();
   for (const proposals of [
     [parent, child, sibling],
     [parent, { ...child, baseCommit: f.base }, sibling],

@@ -26,9 +26,11 @@ import path from 'node:path';
 import https from 'node:https';
 import { gunzip } from 'node:zlib';
 import { promisify } from 'node:util';
+import { finished } from 'node:stream/promises';
 import { readFileSync } from 'node:fs';
 import { createHash, createHmac, timingSafeEqual } from 'node:crypto';
 import { Source } from './source.js';
+import { GITHUB_ACTION_JOB_KIND } from './job-queue.js';
 import { checkArtifactsProtection } from './integrations/artifacts.js';
 import { renderOrgIndexAsync, renderIndexAsync, renderProjectAsync, renderWorkAsync, renderChangeAsync, renderLogin, renderRepositoryAsync, renderBlobAsync, renderCommitAsync, renderRepositorySettingsAsync, renderActionsAsync, renderActionDetailAsync, renderSettingsAsync, managementPage, esc } from './web.js';
 import { gitHttpBackend } from './git-http.js';
@@ -220,7 +222,9 @@ function staticAsset(res, pathname, method) {
 
 function isRetryableStoreError(error) {
   const code = String(error?.code || '');
-  return code === 'DB_ADMISSION_EXHAUSTED'
+  return code === 'SQLITE_TRANSACTION_BUSY'
+    || (code === 'ERR_SQLITE_ERROR' && [5, 6].includes(Number(error.errcode) & 255))
+    || code === 'DB_ADMISSION_EXHAUSTED'
     || code === 'CANONICAL_ADMISSION_EXHAUSTED'
     || code === 'ECONNRESET'
     || code === 'ECONNREFUSED'
@@ -241,60 +245,22 @@ function requestIdempotencyKey(req, orgId, projectId, index = '') {
 
 // External keys cannot reserve internal workflow keys or another tenant's keys.
 function jobDedupeKey(key, orgId, projectId, workId) {
-  if (!key) return null;
+  if (key == null) return null;
+  if (typeof key !== 'string' || !key) throw new Error('job dedupeKey must be a nonempty string');
   return `client:${createHash('sha256').update(JSON.stringify([orgId, projectId, workId || null, String(key)])).digest('hex')}`;
 }
 
-function readText(req, maxBytes = 1_000_000) {
-  return new Promise((resolve, reject) => {
-    const chunks = [];
-    let size = 0;
-    let settled = false;
-    req.on('data', (c) => {
-      if (settled) return;
-      size += c.length;
-      if (size > maxBytes) {
-        settled = true;
-        chunks.length = 0;
-        req.resume();
-        reject(new Error('body too large'));
-        return;
-      }
-      chunks.push(c);
-    });
-    req.on('end', () => {
-      if (!settled) {
-        settled = true;
-        resolve(Buffer.concat(chunks).toString('utf8'));
-      }
-    });
-    req.on('error', (error) => {
-      if (!settled) {
-        settled = true;
-        reject(error);
-      }
-    });
-    req.on('aborted', () => {
-      if (!settled) {
-        settled = true;
-        reject(new Error('request body aborted'));
-      }
-    });
-  });
+async function readText(req, maxBytes) {
+  return (await readRawBody(req, maxBytes)).toString('utf8');
 }
 
-function readBody(req, maxBytes = 1_000_000) {
-  return new Promise((resolve, reject) => {
-    readText(req, maxBytes)
-      .then((data) => {
-        try {
-          resolve(data ? JSON.parse(data) : {});
-        } catch (e) {
-          reject(new Error('invalid JSON body'));
-        }
-      })
-      .catch(reject);
-  });
+async function readBody(req, maxBytes = 1_000_000) {
+  const data = await readText(req, maxBytes);
+  try {
+    return data ? JSON.parse(data) : {};
+  } catch {
+    throw new Error('invalid JSON body');
+  }
 }
 
 function validWebhookSignature(raw, header, secret) {
@@ -321,6 +287,7 @@ async function readLoginBody(req) {
 
 // Read a raw (possibly binary) request body, e.g. a Git packfile upload.
 function readRawBody(req, maxBytes = 100_000_000) {
+  if (req.aborted) return Promise.reject(new Error('request body aborted'));
   return new Promise((resolve, reject) => {
     const chunks = [];
     let size = 0;
@@ -380,13 +347,13 @@ async function sessionCredential(src, req) {
   return session?.credential || null;
 }
 
-function sessionHeaders(session) {
+function sessionHeaders(session, secure = false) {
   const maxAge = session?.expiresAt ? Math.max(1, Math.floor((new Date(session.expiresAt).getTime() - Date.now()) / 1000)) : 0;
-  return `${SESSION_COOKIE}=${session.id}; HttpOnly; Path=/; SameSite=Lax; Max-Age=${maxAge}`;
+  return `${SESSION_COOKIE}=${session.id}; HttpOnly; Path=/; SameSite=Lax; Max-Age=${maxAge}${secure ? '; Secure' : ''}`;
 }
 
-function clearSessionHeader() {
-  return `${SESSION_COOKIE}=; HttpOnly; Path=/; SameSite=Lax; Max-Age=0`;
+function clearSessionHeader(secure = false) {
+  return `${SESSION_COOKIE}=; HttpOnly; Path=/; SameSite=Lax; Max-Age=0${secure ? '; Secure' : ''}`;
 }
 
 function wantsHtml(req) {
@@ -482,9 +449,12 @@ async function changeWork(src, orgId, projectId, changeId) {
 }
 
 export function createServer(src, { port = 8790, tls, host, trustProxy = false, webhookSecret = process.env.SOURCE_WEBHOOK_SECRET || null, secretBroker = null, writerLease = null, rateLimit = {}, maxJsonBodyBytes = 1_000_000, maxJobPayloadBytes = 64 * 1024, maxJobQueueDepth = 100_000, maxWorkflowJobs = 1_000, maxGitBodyBytes = 100_000_000, maxChunkedGitBodyBytes = 16 * 1024 * 1024, maxGitResponseBytes = 512 * 1024 * 1024, gitConcurrency = 32, gitQueue = 256, gitTenantConcurrency = 8, gitTenantQueue = 256, gitTimeoutMs = 120_000, artifactConcurrency = 8, artifactQueue = 64, requestConcurrency = 2_048, requestQueue = 4_096, maxConnections = 10_000, requireReplication = false, replicationRole = 'primary', replicationMinStandbys = 1, replicationMaxLagBytes = 64 * 1024 * 1024, readOnly = false } = {}) {
-  const limiter = new RateLimiter({ maxKeys: rateLimit.maxKeys || 100_000, store: rateLimit.store || src.store });
+  for (const [name, value] of Object.entries({ maxJsonBodyBytes, maxJobPayloadBytes, maxJobQueueDepth, maxWorkflowJobs, maxGitBodyBytes, maxChunkedGitBodyBytes, maxGitResponseBytes, maxConnections, gitTimeoutMs })) {
+    if (!Number.isSafeInteger(value) || value < 1) throw new Error(`${name} must be a positive safe integer`);
+  }
+  const limiter = new RateLimiter({ maxKeys: rateLimit.maxKeys ?? 100_000, store: rateLimit.store || src.store });
   const gitSlots = new Semaphore({ capacity: gitConcurrency, queue: gitQueue });
-  const gitTenantSlots = new KeyedSemaphore({ capacity: gitTenantConcurrency, queue: gitTenantQueue, maxKeys: rateLimit.maxKeys || 100_000 });
+  const gitTenantSlots = new KeyedSemaphore({ capacity: gitTenantConcurrency, queue: gitTenantQueue, maxKeys: rateLimit.maxKeys ?? 100_000 });
   const chunkedGitSlots = new Semaphore({ capacity: Math.max(1, Math.min(4, gitConcurrency)), queue: Math.max(0, Math.min(32, gitQueue)) });
   const artifactSlots = new Semaphore({
     capacity: Math.min(256, Math.max(1, Math.trunc(artifactConcurrency))),
@@ -504,12 +474,20 @@ export function createServer(src, { port = 8790, tls, host, trustProxy = false, 
     session: { limit: 30, windowMs: 60_000, ...(rateLimit.session || {}) },
   };
 
+  for (const budget of Object.values(limits)) RateLimiter.validate(budget);
+
   const handler = async (req, res) => {
     const state = server.metrics;
     state.requestsTotal += 1;
     state.activeRequests += 1;
     let accounted = false;
+    let handlerDone = false;
     let releaseRequest = null;
+    const disconnect = new AbortController();
+    const { signal } = disconnect;
+    const releaseIfDone = () => {
+      if (accounted && handlerDone) releaseRequest?.();
+    };
     const accountResponse = (aborted) => {
       if (accounted) return;
       accounted = true;
@@ -520,27 +498,38 @@ export function createServer(src, { port = 8790, tls, host, trustProxy = false, 
         const status = String(res.statusCode || 200);
         state.statuses.set(status, (state.statuses.get(status) || 0) + 1);
       }
-      if (releaseRequest) {
-        releaseRequest();
-        releaseRequest = null;
-      }
+      releaseIfDone();
     };
     res.once('finish', () => accountResponse(false));
-    res.once('close', () => { if (!res.writableFinished) accountResponse(true); });
-    releaseRequest = await requestSlots.acquire();
-    if (!releaseRequest) {
-      res.setHeader('Retry-After', '1');
-      return json(res, 503, { error: 'request capacity exhausted', retryable: true });
-    }
-    if (accounted || req.aborted || res.destroyed) {
-      releaseRequest();
-      releaseRequest = null;
-      return res.destroy();
-    }
+    res.once('close', () => {
+      if (res.writableFinished) return;
+      disconnect.abort();
+      accountResponse(true);
+    });
 
     try {
+      releaseRequest = await requestSlots.acquire({ signal });
+      if (signal.aborted || req.aborted || res.destroyed) return res.destroy();
+      if (!releaseRequest) {
+        res.setHeader('Retry-After', '1');
+        return json(res, 503, { error: 'request capacity exhausted', retryable: true });
+      }
       const url = new URL(req.url, `http://${req.headers.host || 'localhost'}`);
       const pathname = url.pathname;
+      const secureRequest = Boolean(req.socket.encrypted) || (trustProxy && req.headers['x-forwarded-proto'] === 'https');
+      const sessionId = parseSessionCookie(req.headers.cookie);
+      const sessionRoute = pathname === '/login' || pathname === '/logout';
+      if (sessionRoute || sessionId || req.headers.authorization) res.setHeader('Cache-Control', 'no-store');
+      // Cookies are ambient authority, including across same-site sibling hosts.
+      // Non-browser clients without Origin/Fetch Metadata retain compatibility.
+      if (!['GET', 'HEAD', 'OPTIONS'].includes(req.method) && (sessionRoute || sessionId)) {
+        const origin = req.headers.origin;
+        const expectedOrigin = new URL(`${secureRequest ? 'https' : 'http'}://${req.headers.host || 'localhost'}`).origin;
+        if ((origin != null && origin !== expectedOrigin) || req.headers['sec-fetch-site'] === 'cross-site') {
+          return json(res, 403, { error: 'cross-origin session mutation denied' });
+        }
+      }
+
       const fields = url.searchParams.get('fields') || undefined;
       if ((req.method === 'GET' || req.method === 'HEAD') && staticAsset(res, pathname, req.method)) return;
       if (req.method === 'GET' && pathname === '/metrics') return metrics(res, state, src, gitSlots, gitTenantSlots, artifactSlots, requestSlots, server.secretBroker, server.writerLease);
@@ -588,9 +577,9 @@ export function createServer(src, { port = 8790, tls, host, trustProxy = false, 
           return loginPage(res, 403, `principal is not human: ${principal.type}`);
         }
 
-        if (!orgId || !projectId) {
-          if (wantsJson(req)) return json(res, 400, { error: 'orgId and projectId are required' });
-          return loginPage(res, 400, 'org and project are required');
+        if (![orgId, projectId].every(id => typeof id === 'string' && /^[A-Za-z0-9_-]{1,240}$/.test(id))) {
+          if (wantsJson(req)) return json(res, 400, { error: 'valid orgId and projectId are required' });
+          return loginPage(res, 400, 'valid organization and project IDs are required');
         }
         const membership = typeof src.getOrgMembershipAsync === 'function'
           ? await src.getOrgMembershipAsync(orgId, principal.id)
@@ -612,7 +601,7 @@ export function createServer(src, { port = 8790, tls, host, trustProxy = false, 
         const session = typeof src.createHumanSessionAsync === 'function'
           ? await src.createHumanSessionAsync({ principalId: principal.id, orgId, projectId, allowed })
           : src.createHumanSession({ principalId: principal.id, orgId, projectId, allowed });
-        const headers = { 'Set-Cookie': sessionHeaders(session), 'Content-Type': 'application/json' };
+        const headers = { 'Set-Cookie': sessionHeaders(session, secureRequest), 'Content-Type': 'application/json' };
 
         if (wantsHtml(req)) {
           headers.Location = `/o/${encodeURIComponent(orgId)}/p/${encodeURIComponent(projectId)}`;
@@ -632,7 +621,7 @@ export function createServer(src, { port = 8790, tls, host, trustProxy = false, 
           if (typeof src.revokeHumanSessionAsync === 'function') await src.revokeHumanSessionAsync(sessionId);
           else src.revokeHumanSession(sessionId);
         }
-        const cookie = clearSessionHeader();
+        const cookie = clearSessionHeader(secureRequest);
         if (wantsHtml(req)) {
           res.writeHead(303, { Location: '/login', 'Set-Cookie': cookie });
           return res.end();
@@ -859,9 +848,10 @@ export function createServer(src, { port = 8790, tls, host, trustProxy = false, 
             if (!auth.ok) return loginPage(res, auth.status, auth.error);
             await src.makeDecisionAsync({ orgId, projectId, changeId, decision: body.decision, decider: auth.cap.principalId, reasoning: body.reasoning || '' });
           } else if (action === 'evidence') {
-            const g = await guard(src, req, ACTIONS.submit_evidence, { org: orgId, project: projectId, work: workId });
-            if (g) return loginPage(res, g.status, g.body.error);
-            await src.addEvidenceAsync({ orgId, projectId, changeId, type: body.type, claim: body.claim, producer: body.producer || 'web', subject: body.subject || 'web', result: typeof body.result === 'string' ? JSON.parse(body.result || '{}') : body.result || {} });
+            const credential = await sessionCredential(src, req);
+            const auth = await authorizeRequestAsync(src.capabilities, req, ACTIONS.submit_evidence, { org: orgId, project: projectId, work: workId, credential });
+            if (!auth.ok) return loginPage(res, auth.status, auth.error);
+            await src.addEvidenceAsync({ orgId, projectId, changeId, type: body.type, claim: body.claim, producer: auth.cap.principalId, subject: body.subject || 'web', result: typeof body.result === 'string' ? JSON.parse(body.result || '{}') : body.result || {} });
           } else if (action === 'evaluate') {
             const g = await guard(src, req, ACTIONS.submit_evidence, { org: orgId, project: projectId, work: workId });
             if (g) return loginPage(res, g.status, g.body.error);
@@ -956,7 +946,6 @@ export function createServer(src, { port = 8790, tls, host, trustProxy = false, 
         // Auth: read (upload-pack) vs write (receive-pack). Public repos allow
         // anonymous read; private repos require read_source; push always
         // requires git_push. Enforced here, before delegating to git.
-        const service = url.searchParams.get('service') || '';
 
         // Git only has three documented smart-HTTP path forms.  Passing an
         // arbitrary suffix to PATH_INFO would let Git normalize dot segments
@@ -972,7 +961,16 @@ export function createServer(src, { port = 8790, tls, host, trustProxy = false, 
           return gitAuthError(res, 400, 'invalid Git path');
         }
 
-        const isWrite = service === 'git-receive-pack' || decodedRest.includes('git-receive-pack');
+        const transportPath = decodedRest.replace(/\/$/, '');
+        const serviceParams = url.searchParams.getAll('service');
+        const advertisement = transportPath === '/info/refs';
+        const service = advertisement ? serviceParams[0] : transportPath.slice(1);
+        if ((advertisement ? req.method !== 'GET' || serviceParams.length !== 1 : req.method !== 'POST' || serviceParams.length)
+          || !['git-upload-pack', 'git-receive-pack'].includes(service)) {
+          return gitAuthError(res, 400, 'invalid Git service request');
+        }
+        // Authorize and dispatch the same canonical service selection.
+        const isWrite = service === 'git-receive-pack';
 
         // Rate-limit the write path (push) by client address.
         const ip = clientAddress(req, trustProxy);
@@ -1011,11 +1009,13 @@ export function createServer(src, { port = 8790, tls, host, trustProxy = false, 
         }
 
         if (req.aborted || res.destroyed) return;
-        const tenantRelease = await gitTenantSlots.acquire(`${orgId}:${projectId}`);
+        const tenantRelease = await gitTenantSlots.acquire(`${orgId}:${projectId}`, { signal });
+        if (!tenantRelease && signal.aborted) return;
         if (!tenantRelease) return gitAuthError(res, 503, 'Git tenant service busy; retry later');
-        const release = await gitSlots.acquire();
+        const release = await gitSlots.acquire({ signal });
         if (!release) {
           tenantRelease();
+          if (signal.aborted) return;
           return gitAuthError(res, 503, 'Git service busy; retry later');
         }
         let body = null;
@@ -1024,11 +1024,6 @@ export function createServer(src, { port = 8790, tls, host, trustProxy = false, 
           // A close can occur while awaiting tenant/global admission, before
           // abort listeners exist. Never start Git for that disconnected client.
           if (req.aborted || res.destroyed) return;
-          const abortController = new AbortController();
-          req.once('aborted', () => abortController.abort());
-          res.once('close', () => {
-            if (!res.writableFinished) abortController.abort();
-          });
           let input = null;
           let contentLength = null;
           if (req.method === 'POST') {
@@ -1036,7 +1031,8 @@ export function createServer(src, { port = 8790, tls, host, trustProxy = false, 
             if (contentEncoding !== 'identity') {
               // Git compresses larger negotiation requests. Bound both wire and
               // decoded bytes before handing the request to the Git subprocess.
-              releaseChunked = await chunkedGitSlots.acquire();
+              releaseChunked = await chunkedGitSlots.acquire({ signal });
+              if (signal.aborted) return;
               if (!releaseChunked) return gitAuthError(res, 503, 'buffered Git uploads busy; retry later');
               const limit = Math.min(maxGitBodyBytes, maxChunkedGitBodyBytes);
               try {
@@ -1051,27 +1047,28 @@ export function createServer(src, { port = 8790, tls, host, trustProxy = false, 
               input = req;
               contentLength = length;
             } else {
-              releaseChunked = await chunkedGitSlots.acquire();
+              releaseChunked = await chunkedGitSlots.acquire({ signal });
+              if (signal.aborted) return;
               if (!releaseChunked) return gitAuthError(res, 503, 'chunked Git uploads busy; retry later');
               body = await readRawBody(req, Math.min(maxGitBodyBytes, maxChunkedGitBodyBytes));
             }
           }
 
-          if (abortController.signal.aborted || req.aborted || res.destroyed) return;
+          if (signal.aborted || req.aborted || res.destroyed) return;
           let streamed = false;
           const result = await gitHttpBackend({
           projectRoot: src.reposRoot(orgId, projectId),
           hooksPath: artifacts ? path.resolve(repo.barePath, 'hooks') : null,
           protectedRef: repo.integrationPolicy ? `refs/heads/${repo.defaultBranch}` : '',
-          pathInfo: `/${repo.id}.git${decodedRest}`,
-          queryString: url.search ? url.search.slice(1) : '',
+          pathInfo: `/${repo.id}.git${transportPath}`,
+          queryString: advertisement ? `service=${service}` : '',
           method: req.method,
           contentType: req.headers['content-type'] || '',
           body,
           input,
           contentLength,
           maxInputBytes: maxGitBodyBytes,
-          abortSignal: abortController.signal,
+          abortSignal: signal,
           timeoutMs: gitTimeoutMs,
           remoteUser: auth.remoteUser,
           remoteAddr: req.socket.remoteAddress || '',
@@ -1165,7 +1162,8 @@ export function createServer(src, { port = 8790, tls, host, trustProxy = false, 
           const authorization = await authorizeRequestAsync(src.capabilities, req, action, { org: orgId, project: projectId });
           if (!authorization.ok) return json(res, authorization.status, { error: authorization.error });
           const scope = { orgId, projectId, repoId: brokerRoute[1], candidateId: brokerRoute[2], principalId: authorization.cap.principalId };
-          const release = await gitSlots.acquire();
+          const release = await gitSlots.acquire({ signal });
+          if (signal.aborted) { release?.(); return; }
           if (!release) return json(res, 503, { error: 'Git service busy; retry later' });
           try {
             if (operation === 'dispatch') return json(res, 200, await src.verification.dispatch(scope));
@@ -1196,7 +1194,8 @@ export function createServer(src, { port = 8790, tls, host, trustProxy = false, 
           }
           if (req.method === 'POST' && !integrationRoute[2]) {
             const body = await readBody(req, maxJsonBodyBytes);
-            const release = await gitSlots.acquire();
+            const release = await gitSlots.acquire({ signal });
+            if (signal.aborted) { release?.(); return; }
             if (!release) return json(res, 503, { error: 'Git service busy; retry later' });
             try { return json(res, 201, await src.planIntegrationAsync({ orgId, projectId, repoId, changeIds: body.changeIds })); }
             finally { release(); }
@@ -1241,10 +1240,10 @@ export function createServer(src, { port = 8790, tls, host, trustProxy = false, 
           if (!webhookSecret) return json(res, 503, { error: 'webhook ingress is not configured' });
           const ip = clientAddress(req, trustProxy);
           if (!(await limiter.allowAsync(`webhook:${ip}:${orgId}:${projectId}`, limits.workflowDispatch))) return json(res, 429, { error: 'rate limit exceeded' });
-          const raw = await readText(req, maxJsonBodyBytes);
+          const raw = await readRawBody(req, maxJsonBodyBytes);
           if (!validWebhookSignature(raw, req.headers['x-hub-signature-256'] || req.headers['x-source-signature-256'], webhookSecret)) return json(res, 401, { error: 'invalid webhook signature' });
           let body;
-          try { body = raw ? JSON.parse(raw) : {}; } catch { return json(res, 400, { error: 'invalid JSON body' }); }
+          try { body = raw.length ? JSON.parse(new TextDecoder('utf-8', { fatal: true, ignoreBOM: true }).decode(raw)) : {}; } catch { return json(res, 400, { error: 'invalid JSON body' }); }
           const workflow = await src.getWorkflowAsync(orgId, projectId, webhookMatch[1]);
           if (!workflow) return json(res, 404, { error: 'workflow not found' });
           const eventId = body.eventId || req.headers['x-github-delivery'] || req.headers['x-source-delivery'];
@@ -1333,6 +1332,7 @@ export function createServer(src, { port = 8790, tls, host, trustProxy = false, 
             if (Buffer.byteLength(JSON.stringify(job.payload ?? {})) > maxJobPayloadBytes) throw new Error('job payload too large');
             const g = await guard(src, req, ACTIONS.enqueue_job, { org: orgId, project: projectId, work: job.workId || undefined });
             if (g) return json(res, g.status, g.body);
+            if (job.kind === GITHUB_ACTION_JOB_KIND) return json(res, 403, { error: 'GitHub Actions jobs require workflow dispatch' });
             jobs.push({
               kind: job.kind,
               payload: job.payload ?? {},
@@ -1364,6 +1364,7 @@ export function createServer(src, { port = 8790, tls, host, trustProxy = false, 
           if (typeof body.kind !== 'string' || !/^[A-Za-z0-9_.:-]{1,120}$/.test(body.kind)) {
             return json(res, 400, { error: 'kind must be 1-120 safe characters' });
           }
+          if (body.kind === GITHUB_ACTION_JOB_KIND) return json(res, 403, { error: 'GitHub Actions jobs require workflow dispatch' });
           const payloadBytes = Buffer.byteLength(JSON.stringify(body.payload ?? {}));
           if (payloadBytes > maxJobPayloadBytes) return json(res, 413, { error: 'job payload too large' });
           let job;
@@ -1419,7 +1420,8 @@ export function createServer(src, { port = 8790, tls, host, trustProxy = false, 
             if (!auth.ok) return json(res, auth.status, { error: auth.error });
             submitPrincipalId = auth.cap.principalId;
           }
-          const release = await gitSlots.acquire();
+          const release = await gitSlots.acquire({ signal });
+          if (signal.aborted) { release?.(); return; }
           if (!release) {
             req.resume();
             return json(res, 503, { error: 'Git service busy; retry later' });
@@ -1467,12 +1469,11 @@ export function createServer(src, { port = 8790, tls, host, trustProxy = false, 
               : authorizeRequest(src.capabilities, req, ACTIONS.start_session, { org: orgId, project: projectId, work: workId, credential });
             if (!auth.ok) return json(res, auth.status, { error: auth.error });
             const body = await readBody(req, maxJsonBodyBytes);
-            const principalId = auth.cap.principalId;
-            const s = await src.startSessionAsync({ orgId, projectId, workId, principalId, environment: body.environment, baseCommit: body.baseCommit });
-            // Issue a session-scoped capability (temporary session identity):
-            // bounded to this org/project/work, expiring, denied accept/policy.
-            const cap = await src.issueSessionCapabilityAsync({ orgId, projectId, workId, principalId });
-            return json(res, 201, { ...s, capability: cap });
+            const session = await src.startSessionWithCapabilityAsync({
+              orgId, projectId, workId, principalId: auth.cap.principalId,
+              environment: body.environment, baseCommit: body.baseCommit, parentCapability: auth.cap,
+            });
+            return json(res, 201, session);
           }
 
           if (wrest === '/context' && req.method === 'GET') {
@@ -1493,10 +1494,11 @@ export function createServer(src, { port = 8790, tls, host, trustProxy = false, 
           }
 
           if (wrest === '/changes' && req.method === 'POST') {
-            const g = await guard(src, req, ACTIONS.submit_change, { org: orgId, project: projectId, work: workId });
-            if (g) return json(res, g.status, g.body);
+            const credential = await sessionCredential(src, req);
+            const auth = await authorizeRequestAsync(src.capabilities, req, ACTIONS.submit_change, { org: orgId, project: projectId, work: workId, credential });
+            if (!auth.ok) return json(res, auth.status, { error: auth.error });
             const body = await readBody(req, maxJsonBodyBytes);
-            const c = await src.submitChangeAsync({ orgId, projectId, workId, sessionId: body.sessionId, baseCommit: body.baseCommit, headCommit: body.headCommit, repositories: body.repositories, repositoryChanges: body.repositoryChanges });
+            const c = await src.submitChangeAsync({ orgId, projectId, workId, authenticatedPrincipalId: auth.cap.principalId, sessionId: body.sessionId, baseCommit: body.baseCommit, headCommit: body.headCommit, repositories: body.repositories, repositoryChanges: body.repositoryChanges });
             return json(res, 201, c);
           }
         }
@@ -1516,10 +1518,11 @@ export function createServer(src, { port = 8790, tls, host, trustProxy = false, 
           }
 
           if (crest === '/evidence' && req.method === 'POST') {
-            const g = await guard(src, req, ACTIONS.submit_evidence, { org: orgId, project: projectId, work: workId });
-            if (g) return json(res, g.status, g.body);
+            const credential = await sessionCredential(src, req);
+            const auth = await authorizeRequestAsync(src.capabilities, req, ACTIONS.submit_evidence, { org: orgId, project: projectId, work: workId, credential });
+            if (!auth.ok) return json(res, auth.status, { error: auth.error });
             const body = await readBody(req, maxJsonBodyBytes);
-            const e = await src.addEvidenceAsync({ ...body, orgId, projectId, changeId });
+            const e = await src.addEvidenceAsync({ ...body, orgId, projectId, changeId, producer: auth.cap.principalId });
             return json(res, 201, e);
           }
 
@@ -1533,7 +1536,8 @@ export function createServer(src, { port = 8790, tls, host, trustProxy = false, 
           if (crest === '/scan' && req.method === 'GET') {
             const g = await guard(src, req, ACTIONS.read_context, { org: orgId, project: projectId, work: workId });
             if (g) return json(res, g.status, g.body);
-            const release = await gitSlots.acquire();
+            const release = await gitSlots.acquire({ signal });
+            if (signal.aborted) { release?.(); return; }
             if (!release) return json(res, 503, { error: 'Git service busy; retry later' });
             try {
               const findings = await src.scanChangeSecretsAsync({ orgId, projectId, changeId });
@@ -1576,20 +1580,25 @@ export function createServer(src, { port = 8790, tls, host, trustProxy = false, 
           if (erest === '/artifact' && req.method === 'GET') {
             const g = await guard(src, req, ACTIONS.read_context, { org: orgId, project: projectId });
             if (g) return json(res, g.status, g.body);
-            const releaseArtifact = await artifactSlots.acquire();
+            const releaseArtifact = await artifactSlots.acquire({ signal });
+            if (signal.aborted && !releaseArtifact) return;
             if (!releaseArtifact) {
               res.setHeader('Retry-After', '1');
               return json(res, 503, { error: 'artifact service busy; retry later', retryable: true });
             }
             try {
+              if (signal.aborted) return;
               const e = await src.getEvidenceAsync(orgId, projectId, evidenceId);
               if (!e || !e.artifactRef) return json(res, 404, { error: 'not found' });
               const bytes = typeof src.getArtifactAsync === 'function'
                 ? await src.getArtifactAsync(e.artifactRef.hash)
                 : src.getArtifact(e.artifactRef.hash);
+              if (signal.aborted) return;
               if (!bytes) return json(res, 404, { error: 'artifact not found' });
               res.writeHead(200, { 'Content-Type': 'application/octet-stream', 'Content-Length': bytes.length });
-              return res.end(bytes);
+              res.end(bytes);
+              await finished(res, { cleanup: true });
+              return;
             } finally {
               releaseArtifact();
             }
@@ -1599,11 +1608,12 @@ export function createServer(src, { port = 8790, tls, host, trustProxy = false, 
 
       return json(res, 404, { error: 'not found' });
     } catch (e) {
+      if (res.destroyed) return;
       if (res.headersSent) {
         if (!res.writableEnded) res.destroy(e);
         return;
       }
-      if (e?.code === 'SUBMISSION_KEY_CONFLICT') return json(res, 409, { error: e.message });
+      if (e?.code === 'SUBMISSION_KEY_CONFLICT' || e?.code === 'JOB_KEY_CONFLICT') return json(res, 409, { error: e.message });
       if (e?.code === 'SUBMISSION_STORE_UNSUPPORTED') return json(res, 501, { error: e.message });
       if (e?.code === 'DB_ADMISSION_EXHAUSTED') {
         res.setHeader('Retry-After', '1');
@@ -1622,6 +1632,9 @@ export function createServer(src, { port = 8790, tls, host, trustProxy = false, 
         return json(res, 503, { error: 'storage temporarily unavailable', retryable: true });
       }
       return json(res, 400, { error: e.message });
+    } finally {
+      handlerDone = true;
+      releaseIfDone();
     }
   };
 

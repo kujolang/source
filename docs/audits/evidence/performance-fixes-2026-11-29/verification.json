@@ -1,0 +1,175 @@
+{
+  "date": "2026-11-29",
+  "repository": "kujolang/source",
+  "branch": "codex/agent-native-integration",
+  "baseline": "20c777eefa204e2680005e44d02c0fbd380c124f",
+  "implementationCommits": [
+    "cfd20db7f2702c97950029864a1b17b8a5e171ba perf: stream verified candidate blobs with bounded buffering",
+    "ea5bb86f8fe1793de94773b14d6bc940814c7d0c perf: assemble outside project locks and batch broker metadata",
+    "bbd2e817321a99f814b191e77010033bbb411df0 perf: bound storage reads and index pages and fair job claims",
+    "37ea40601e4170f0691f794ea0515ab512647bc2 perf: eliminate repeated receipt hashing and ancestry scans"
+  ],
+  "fullSuite": {
+    "tests": 438,
+    "pass": 398,
+    "fail": 0,
+    "cancelled": 0,
+    "skipped": 40,
+    "duration_ms": 302386.044664
+  },
+  "postgresSuite": {
+    "tests": 30,
+    "pass": 30,
+    "fail": 0,
+    "cancelled": 0,
+    "skipped": 0,
+    "duration_ms": 67852.277698
+  },
+  "liveIntegration": {
+    "tests": 25,
+    "pass": 25,
+    "fail": 0,
+    "cancelled": 0,
+    "skipped": 0,
+    "duration_ms": 308915.939466
+  },
+  "lint": "passed: 131 JavaScript files",
+  "probeSyntax": "7 scripts passed",
+  "probes": [
+    "cpu",
+    "planner",
+    "broker",
+    "broker-postgres",
+    "storage",
+    "resources",
+    "artifacts"
+  ],
+  "databaseCleanup": "owned source_perf_fixes_20261129 dropped; pg_database count verified zero",
+  "commands": {
+    "full": "PATH=/usr/bin:$PATH GIT_CONFIG_COUNT=1 GIT_CONFIG_KEY_0=credential.helper GIT_CONFIG_VALUE_0='' GIT_TERMINAL_PROMPT=0 npm test",
+    "postgres": "SOURCE_TEST_DATABASE_URL='postgresql:///source_perf_fixes_20261129?host=/tmp' PATH=/usr/bin:$PATH npm run test:postgres",
+    "live": "SOURCE_TEST_DATABASE_URL='postgresql:///source_perf_fixes_20261129?host=/tmp' PATH=/usr/bin:$PATH npm run test:integration",
+    "lint": "npm run lint",
+    "format": "git diff --check"
+  },
+  "limits": [
+    "Local synthetic costs, no new production capacity claim",
+    "Default suite skips are separate from executed non-skipping live gates",
+    "JSON capability late-caller guard was corrected after the passing PostgreSQL-only integration gate; final full suite covers it",
+    "Raw binary pg result experiment rejected; bytea default parser preserves bytes",
+    "No release, deployment or wider 250/1000-agent capacity campaign"
+  ],
+  "signalbox": "No captures warranted: all newly reviewed findings resolved; historical captures not dispositioned",
+  "logs": [
+    {
+      "file": "artifacts.log",
+      "bytes": 686,
+      "sha256": "90d6c1a23b940ea569dec15b737880407dbdcbbd3192b487a03dd66a214c6818"
+    },
+    {
+      "file": "broker-postgres.log",
+      "bytes": 962,
+      "sha256": "a4c34a80c5f621f82aacd636cbd51995d246f95ff9226fd0b32c3d4c88c1a5c0"
+    },
+    {
+      "file": "broker.log",
+      "bytes": 138,
+      "sha256": "6c2002c1f8429f8ed04bbfdf0f2291fa391b00c972db2ffb0cea98a6756a607c"
+    },
+    {
+      "file": "cache-late-caller-before.log",
+      "bytes": 993,
+      "sha256": "413bf1c52e98de3d83ec100375261ab20924f2dc69e97fe42c2a735150276c25"
+    },
+    {
+      "file": "cpu.log",
+      "bytes": 0,
+      "sha256": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855"
+    },
+    {
+      "file": "final-targeted.log",
+      "bytes": 4468,
+      "sha256": "f6f8b2bb77f620db56aed31b77b60e623ebd310a2d4d2ead5b995b99043bed0b"
+    },
+    {
+      "file": "focused-2.log",
+      "bytes": 11339,
+      "sha256": "3d207b849566cbc961305c1e49466de044fc68e03977807628186298111c563d"
+    },
+    {
+      "file": "focused.log",
+      "bytes": 6098,
+      "sha256": "f4903662818797d08b1293404289f0335ea9814309d4bb988b67676988965bc0"
+    },
+    {
+      "file": "full-final.log",
+      "bytes": 56114,
+      "sha256": "4260e3c28f2d559262cba800c419399e466ed6ed7ba6c085dca6f25f769843d4"
+    },
+    {
+      "file": "full.log",
+      "bytes": 67481,
+      "sha256": "44a431e51b044d76308c57868faa21826df77e4b665b9b70d0c71d5d5121c674"
+    },
+    {
+      "file": "lint-final.log",
+      "bytes": 234,
+      "sha256": "441e45ab1fec6bbc696d78dc42b905b014b7046389d9975b75e02ae1a272339e"
+    },
+    {
+      "file": "lint.log",
+      "bytes": 234,
+      "sha256": "441e45ab1fec6bbc696d78dc42b905b014b7046389d9975b75e02ae1a272339e"
+    },
+    {
+      "file": "live.log",
+      "bytes": 89434,
+      "sha256": "0db2783c6b16f1228777a3b3555dbb64f7954a53e5a656a4c927f038964eb818"
+    },
+    {
+      "file": "native-2.log",
+      "bytes": 1696,
+      "sha256": "cb96c9e29f2a42ae81ed82935ae2e049c6dc07225dfc47ab4c62483d4e3cb3c0"
+    },
+    {
+      "file": "native.log",
+      "bytes": 5109,
+      "sha256": "3b88538acf3a9fd76d591d6978214a33eb889ee37f249fdbe5cd01b01086d923"
+    },
+    {
+      "file": "planner.log",
+      "bytes": 0,
+      "sha256": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855"
+    },
+    {
+      "file": "postgres-final.log",
+      "bytes": 24801,
+      "sha256": "b1b83dffd589235f8448ddad6e0f4de5f17715a0fa20dc3e7a92a774973c297c"
+    },
+    {
+      "file": "postgres-focused.log",
+      "bytes": 25011,
+      "sha256": "eda58460e98bc0fda77d219b9789c743e9f69c3d48a1c1a08e0bb3fa7cb58537"
+    },
+    {
+      "file": "races.log",
+      "bytes": 1170,
+      "sha256": "86d69879d1d1f69e1b7a72ce72ae248d637e017e72cb7f51343ddfc3022bb2e0"
+    },
+    {
+      "file": "regressions.log",
+      "bytes": 4186,
+      "sha256": "d3d64e794199ba60d0d0a77b5747a2394c348d33940487b68f2247f2537a207f"
+    },
+    {
+      "file": "resources.log",
+      "bytes": 0,
+      "sha256": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855"
+    },
+    {
+      "file": "storage.log",
+      "bytes": 686,
+      "sha256": "90d6c1a23b940ea569dec15b737880407dbdcbbd3192b487a03dd66a214c6818"
+    }
+  ]
+}

@@ -1,0 +1,9 @@
+assets/*.webm
+assets/*.mp4
+assets/*.wav
+assets/*.mp3
+renders/
+.hyperframes/
+node_modules/
+.thumbnails/
+.waveform-cache/

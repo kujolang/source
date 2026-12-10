@@ -11,7 +11,7 @@
 
 import { createHash, randomBytes } from 'node:crypto';
 import { execFile, execFileSync } from 'node:child_process';
-import { promisify } from 'node:util';
+import { promisify, isDeepStrictEqual } from 'node:util';
 import { AsyncLocalStorage } from 'node:async_hooks';
 import pg from 'pg';
 import { Semaphore } from './concurrency.js';
@@ -42,6 +42,31 @@ function nowIso() {
 
 function toJson(value) {
   return escapeSqlLiteral(JSON.stringify(value));
+}
+
+const replayColumns = `id, dedupe_key AS key, kind, payload, org_id AS "orgId", project_id AS "projectId", work_id AS "workId", max_attempts AS "maxAttempts", available_at AS "availableAt", depends_on AS "dependsOn", priority, attempts`;
+
+function normalizeDedupeKey(value) {
+  if (value == null) return null;
+  if (typeof value !== 'string' || !value || value.length > 240) throw new Error('job dedupe key must be a string of 1-240 characters');
+  return value;
+}
+
+function replayJob(row, job) {
+  const identity = value => ({ kind: value.kind, payload: JSON.parse(JSON.stringify(value.payload ?? {})), orgId: value.orgId || null, projectId: value.projectId || null, workId: value.workId || null, maxAttempts: value.maxAttempts, dependsOn: [...(value.dependsOn || [])].sort(), priority: value.priority });
+  if (!isDeepStrictEqual(identity(row), identity(job))) {
+    const error = new Error('job idempotency key conflicts with an existing job');
+    error.code = 'JOB_KEY_CONFLICT';
+    throw error;
+  }
+  const { key, ...stored } = row;
+  return { ...stored, availableAt: new Date(stored.availableAt).toISOString(), dedupeKey: key, status: 'deduplicated' };
+}
+
+function normalizeQueueDepth(value) {
+  if (value == null) return null;
+  if (!Number.isFinite(Number(value))) throw new Error('maxQueueDepth must be finite');
+  return Math.min(10_000_000, Math.max(1, Math.trunc(value)));
 }
 
 function normalizeJobPriority(value = 0) {
@@ -123,6 +148,7 @@ class PostgresStore {
     this._jobWakeupChannel = `source_jobs_${createHash('sha256').update(String(schema)).digest('hex').slice(0, 24)}`;
     this._jobListenerClient = null;
     this._jobListenerPromise = null;
+    this._closing = false;
     this._jobWaiters = new Set();
 
     // Schema creation is intentionally serialized across serving nodes. The
@@ -178,6 +204,23 @@ class PostgresStore {
     }
 
     return args;
+  }
+
+  // Native parameter/results path shares transaction serialization and admission.
+  async _queryAsync(sql, values = []) {
+    const context = this._asyncTransaction.getStore();
+    if (context?.client) {
+      if (context.state !== 'active') throw new Error('Postgres transaction is no longer active');
+      const pending = context.tail.then(() => {
+        if (context.error) throw context.error;
+        return context.client.query({ text: sql, values });
+      });
+      context.tail = pending.then(() => {}, (error) => { context.error ||= error; });
+      return pending;
+    }
+    const release = await this._acquireDbSlot();
+    try { return await this.pool.query({ text: sql, values }); }
+    finally { release(); }
   }
 
   async _runAsync(sql) {
@@ -270,16 +313,27 @@ class PostgresStore {
   }
 
   async _ensureJobListenerAsync() {
+    if (this._closing) return false;
     if (this._jobListenerClient) return true;
     if (this._jobListenerPromise) return this._jobListenerPromise;
     this._jobListenerPromise = (async () => {
-      const listenerOptions = { connectionString: this.dsn, ...this.connectionOptions };
-      delete listenerOptions.env;
-      delete listenerOptions.noPassword;
-      delete listenerOptions.maxConnections;
-      delete listenerOptions.fallbackConcurrency;
-      delete listenerOptions.fallbackTimeoutMs;
+      const listenerOptions = {
+        connectionString: this.dsn,
+        ...this.connectionOptions,
+        connectionTimeoutMillis: this.connectionOptions.connectionTimeoutMillis || 10_000,
+        query_timeout: this.connectionOptions.query_timeout || 30_000,
+      };
       const client = new pg.Client(listenerOptions);
+      let connected = true;
+      const reset = () => {
+        connected = false;
+        if (this._jobListenerClient !== client) return;
+        this._jobListenerClient = null;
+        for (const waiter of this._jobWaiters) waiter(false);
+        void client.end().catch(() => {});
+      };
+      client.on('error', reset);
+      client.on('end', reset);
       try {
         await client.connect();
         await client.query(`LISTEN ${escapeSqlIdent(this._jobWakeupChannel)}`);
@@ -287,42 +341,43 @@ class PostgresStore {
         await client.end().catch(() => {});
         throw error;
       }
-      const reset = () => {
-        if (this._jobListenerClient !== client) return;
-        this._jobListenerClient = null;
-        for (const waiter of this._jobWaiters) waiter(false);
-        this._jobWaiters.clear();
-      };
+      if (this._closing || !connected) {
+        await client.end().catch(() => {});
+        return false;
+      }
       client.on('notification', () => {
         for (const waiter of this._jobWaiters) waiter(true);
-        this._jobWaiters.clear();
       });
-      client.on('error', reset);
       this._jobListenerClient = client;
       return true;
     })().finally(() => { this._jobListenerPromise = null; });
     return this._jobListenerPromise;
   }
 
-  async waitForWorkAsync({ timeoutMs = 10_000 } = {}) {
+  async waitForWorkAsync({ timeoutMs = 10_000, signal } = {}) {
+    if (this._closing || signal?.aborted) return false;
     const timeout = Math.min(300_000, Math.max(1, Math.trunc(timeoutMs)));
     try {
-      await this._ensureJobListenerAsync();
+      if (!(await this._ensureJobListenerAsync())) return false;
     } catch {
       return false;
     }
+    if (this._closing || signal?.aborted || !this._jobListenerClient) return false;
     return new Promise((resolve) => {
+      const cancel = () => finish(false);
       let settled = false;
       const finish = (woken) => {
         if (settled) return;
         settled = true;
         clearTimeout(timer);
+        signal?.removeEventListener('abort', cancel);
         this._jobWaiters.delete(finish);
         resolve(woken);
       };
       const timer = setTimeout(() => finish(false), timeout);
       timer.unref?.();
       this._jobWaiters.add(finish);
+      signal?.addEventListener('abort', cancel, { once: true });
     });
   }
 
@@ -595,8 +650,12 @@ class PostgresStore {
           CHECK (status IN ('queued', 'leased', 'completed', 'failed', 'cancelled'));
       END IF;
     END $migration$`);
+    this._run(`CREATE INDEX IF NOT EXISTS ${escapeSqlIdent(`${this.projectPrefix}_jobs_scope_priority`)} ON ${this._qualified('jobs')} ((COALESCE(org_id, '')), (COALESCE(project_id, '')), priority DESC, created_at, id) WHERE status IN ('queued', 'leased')`);
+    this._run(`CREATE INDEX IF NOT EXISTS ${escapeSqlIdent(`${this.projectPrefix}_jobs_dependencies`)} ON ${this._qualified('jobs')} (created_at, id) WHERE status = 'queued' AND depends_on <> '[]'::jsonb`);
     this._run(`CREATE INDEX IF NOT EXISTS ${escapeSqlIdent(`${this.projectPrefix}_jobs_priority`)} ON ${this._qualified('jobs')} (priority DESC, created_at, id) WHERE status = 'queued'`);
 
+    this._run(`CREATE INDEX IF NOT EXISTS ${escapeSqlIdent(`${this.projectPrefix}_records_logical_name`)} ON ${this._qualified('records')} ((left(path, length(path) - 5)) COLLATE "C") WHERE right(path, 5) = '.json'`);
+    this._run(`CREATE INDEX IF NOT EXISTS ${escapeSqlIdent(`${this.projectPrefix}_records_path_c`)} ON ${this._qualified('records')} (path COLLATE "C")`);
     this._run(`CREATE INDEX IF NOT EXISTS ${escapeSqlIdent(`${this.projectPrefix}_records_path`)} ON ${this._qualified('records')} (path)`);
     this._run(`CREATE INDEX IF NOT EXISTS ${escapeSqlIdent(`${this.projectPrefix}_records_path_pattern`)} ON ${this._qualified('records')} (path text_pattern_ops)`);
     this._run(`CREATE INDEX IF NOT EXISTS ${escapeSqlIdent(`${this.projectPrefix}_records_repository`)} ON ${this._qualified('records')} (kind, org_id, project_id, entity_id)`);
@@ -959,50 +1018,56 @@ class PostgresStore {
     });
   }
 
+  async _replaceRelationshipsAsync(table, ownerColumn, memberColumn, ownerId, members) {
+    const relation = this._qualified(table);
+    const owner = escapeSqlLiteral(ownerId);
+    await this._runAsync(`DELETE FROM ${relation} WHERE ${ownerColumn} = ${owner}`);
+    if (!Array.isArray(members)) return;
+    for (let offset = 0; offset < members.length; offset += 1000) {
+      const values = Array.from(members.slice(offset, offset + 1000),
+        member => `(${owner}, ${escapeSqlLiteral(member)}::text)`).join(', ');
+      await this._runAsync(`INSERT INTO ${relation} (${ownerColumn}, ${memberColumn})
+        VALUES ${values} ON CONFLICT DO NOTHING`);
+    }
+  }
+
   async _writeJsonAsync(relPath, obj, { emitReplicationEvent = true } = {}) {
     const classified = this._classifyRelPath(relPath);
+    const json = toJson(obj);
     if (emitReplicationEvent) {
       await this._runAsync(`INSERT INTO ${this._qualified('replication_events')} (operation, path, kind, org_id, project_id, entity_id, previous_hash, current_hash, json)
         SELECT 'upsert', ${escapeSqlLiteral(relPath)}, ${escapeSqlLiteral(classified.kind)}, ${escapeSqlLiteral(classified.orgId || null)},
-          ${escapeSqlLiteral(classified.projectId || null)}, ${escapeSqlLiteral(classified.id || null)}, md5(json::text), md5(${toJson(obj)}::jsonb::text), ${toJson(obj)}::jsonb
+          ${escapeSqlLiteral(classified.projectId || null)}, ${escapeSqlLiteral(classified.id || null)}, md5(json::text), md5(${json}::jsonb::text), ${json}::jsonb
         FROM ${this._qualified('records')} WHERE path = ${escapeSqlLiteral(relPath)}
         UNION ALL
         SELECT 'upsert', ${escapeSqlLiteral(relPath)}, ${escapeSqlLiteral(classified.kind)}, ${escapeSqlLiteral(classified.orgId || null)},
-          ${escapeSqlLiteral(classified.projectId || null)}, ${escapeSqlLiteral(classified.id || null)}, NULL, md5(${toJson(obj)}::jsonb::text), ${toJson(obj)}::jsonb
+          ${escapeSqlLiteral(classified.projectId || null)}, ${escapeSqlLiteral(classified.id || null)}, NULL, md5(${json}::jsonb::text), ${json}::jsonb
         WHERE NOT EXISTS (SELECT 1 FROM ${this._qualified('records')} WHERE path = ${escapeSqlLiteral(relPath)})`);
     }
     await this._runAsync(`INSERT INTO ${this._qualified('records')} (path, kind, org_id, project_id, entity_id, json)
-      VALUES (${escapeSqlLiteral(relPath)}, ${escapeSqlLiteral(classified.kind)}, ${escapeSqlLiteral(classified.orgId || null)}, ${escapeSqlLiteral(classified.projectId || null)}, ${escapeSqlLiteral(classified.id || null)}, ${toJson(obj)})
+      VALUES (${escapeSqlLiteral(relPath)}, ${escapeSqlLiteral(classified.kind)}, ${escapeSqlLiteral(classified.orgId || null)}, ${escapeSqlLiteral(classified.projectId || null)}, ${escapeSqlLiteral(classified.id || null)}, ${json})
       ON CONFLICT (path) DO UPDATE SET kind = EXCLUDED.kind, org_id = EXCLUDED.org_id, project_id = EXCLUDED.project_id, entity_id = EXCLUDED.entity_id, json = EXCLUDED.json`);
     if (classified.kind === 'org') {
       await this._runAsync(`INSERT INTO ${this._qualified('orgs')} (id, json)
-        VALUES (${escapeSqlLiteral(classified.orgId)}, ${toJson(obj)})
+        VALUES (${escapeSqlLiteral(classified.orgId)}, ${json})
         ON CONFLICT (id) DO UPDATE SET json = EXCLUDED.json`);
     } else if (classified.kind === 'project') {
       await this._runAsync(`INSERT INTO ${this._qualified('projects')} (id, org_id, json)
-        VALUES (${escapeSqlLiteral(classified.projectId)}, ${escapeSqlLiteral(classified.orgId)}, ${toJson(obj)})
+        VALUES (${escapeSqlLiteral(classified.projectId)}, ${escapeSqlLiteral(classified.orgId)}, ${json})
         ON CONFLICT (id) DO UPDATE SET org_id = EXCLUDED.org_id, json = EXCLUDED.json`);
     } else if (classified.kind === 'principal') {
       await this._runAsync(`INSERT INTO ${this._qualified('principals')} (id, principal_type, name, json)
-        VALUES (${escapeSqlLiteral(classified.id)}, ${escapeSqlLiteral(obj.type)}, ${escapeSqlLiteral(obj.name)}, ${toJson(obj)})
+        VALUES (${escapeSqlLiteral(classified.id)}, ${escapeSqlLiteral(obj.type)}, ${escapeSqlLiteral(obj.name)}, ${json})
         ON CONFLICT (id) DO UPDATE SET principal_type = EXCLUDED.principal_type, name = EXCLUDED.name, json = EXCLUDED.json`);
     } else if (classified.kind === 'work') {
       await this._runAsync(`INSERT INTO ${this._qualified('works')} (id, org_id, project_id, requester_id, json)
-        VALUES (${escapeSqlLiteral(classified.id)}, ${escapeSqlLiteral(classified.orgId)}, ${escapeSqlLiteral(classified.projectId)}, ${escapeSqlLiteral(obj.requester)}, ${toJson(obj)})
+        VALUES (${escapeSqlLiteral(classified.id)}, ${escapeSqlLiteral(classified.orgId)}, ${escapeSqlLiteral(classified.projectId)}, ${escapeSqlLiteral(obj.requester)}, ${json})
         ON CONFLICT (id) DO UPDATE SET org_id = EXCLUDED.org_id, project_id = EXCLUDED.project_id, requester_id = EXCLUDED.requester_id, json = EXCLUDED.json`);
-      await this._runAsync(`DELETE FROM ${this._qualified('work_sessions')} WHERE work_id = ${escapeSqlLiteral(classified.id)}`);
-      for (const sessionId of Array.isArray(obj.sessions) ? obj.sessions : []) {
-        await this._runAsync(`INSERT INTO ${this._qualified('work_sessions')} (work_id, session_id)
-          VALUES (${escapeSqlLiteral(classified.id)}, ${escapeSqlLiteral(sessionId)}) ON CONFLICT DO NOTHING`);
-      }
-      await this._runAsync(`DELETE FROM ${this._qualified('work_decisions')} WHERE work_id = ${escapeSqlLiteral(classified.id)}`);
-      for (const decisionId of Array.isArray(obj.decisions) ? obj.decisions : []) {
-        await this._runAsync(`INSERT INTO ${this._qualified('work_decisions')} (work_id, decision_id)
-          VALUES (${escapeSqlLiteral(classified.id)}, ${escapeSqlLiteral(decisionId)}) ON CONFLICT DO NOTHING`);
-      }
+      await this._replaceRelationshipsAsync('work_sessions', 'work_id', 'session_id', classified.id, obj.sessions);
+      await this._replaceRelationshipsAsync('work_decisions', 'work_id', 'decision_id', classified.id, obj.decisions);
     } else if (classified.kind === 'session') {
       await this._runAsync(`INSERT INTO ${this._qualified('sessions')} (id, work_id, principal_id, json)
-        VALUES (${escapeSqlLiteral(classified.id)}, ${escapeSqlLiteral(obj.workId)}, ${escapeSqlLiteral(obj.principal)}, ${toJson(obj)})
+        VALUES (${escapeSqlLiteral(classified.id)}, ${escapeSqlLiteral(obj.workId)}, ${escapeSqlLiteral(obj.principal)}, ${json})
         ON CONFLICT (id) DO UPDATE SET work_id = EXCLUDED.work_id, principal_id = EXCLUDED.principal_id, json = EXCLUDED.json`);
       await this._runAsync(`INSERT INTO ${this._qualified('principals')} (id, principal_type, name, json)
         VALUES (${escapeSqlLiteral(obj.principal)}, 'agent', 'session principal', ${toJson({ id: obj.principal })})
@@ -1011,46 +1076,37 @@ class PostgresStore {
         VALUES (${escapeSqlLiteral(obj.workId)}, ${escapeSqlLiteral(classified.id)}) ON CONFLICT DO NOTHING`);
     } else if (classified.kind === 'change') {
       await this._runAsync(`INSERT INTO ${this._qualified('changes')} (id, org_id, project_id, work_id, session_id, json)
-        VALUES (${escapeSqlLiteral(classified.id)}, ${escapeSqlLiteral(classified.orgId)}, ${escapeSqlLiteral(classified.projectId)}, ${escapeSqlLiteral(obj.workId)}, ${escapeSqlLiteral(obj.sessionId)}, ${toJson(obj)})
+        VALUES (${escapeSqlLiteral(classified.id)}, ${escapeSqlLiteral(classified.orgId)}, ${escapeSqlLiteral(classified.projectId)}, ${escapeSqlLiteral(obj.workId)}, ${escapeSqlLiteral(obj.sessionId)}, ${json})
         ON CONFLICT (id) DO UPDATE SET work_id = EXCLUDED.work_id, session_id = EXCLUDED.session_id, json = EXCLUDED.json`);
-      await this._runAsync(`DELETE FROM ${this._qualified('change_evidence')} WHERE change_id = ${escapeSqlLiteral(classified.id)}`);
-      for (const evidenceId of Array.isArray(obj.evidence) ? obj.evidence : []) {
-        await this._runAsync(`INSERT INTO ${this._qualified('change_evidence')} (change_id, evidence_id)
-          VALUES (${escapeSqlLiteral(classified.id)}, ${escapeSqlLiteral(evidenceId)}) ON CONFLICT DO NOTHING`);
-      }
-      await this._runAsync(`DELETE FROM ${this._qualified('change_decisions')} WHERE change_id = ${escapeSqlLiteral(classified.id)}`);
-      for (const decisionId of Array.isArray(obj.decisions) ? obj.decisions : []) {
-        await this._runAsync(`INSERT INTO ${this._qualified('change_decisions')} (change_id, decision_id)
-          VALUES (${escapeSqlLiteral(classified.id)}, ${escapeSqlLiteral(decisionId)}) ON CONFLICT DO NOTHING`);
-      }
+      await this._replaceRelationshipsAsync('change_evidence', 'change_id', 'evidence_id', classified.id, obj.evidence);
+      await this._replaceRelationshipsAsync('change_decisions', 'change_id', 'decision_id', classified.id, obj.decisions);
       await this._runAsync(`INSERT INTO ${this._qualified('work_sessions')} (work_id, session_id)
         SELECT ${escapeSqlLiteral(obj.workId)}, ${escapeSqlLiteral(obj.sessionId)}
         WHERE ${escapeSqlLiteral(obj.sessionId)} IS NOT NULL
         ON CONFLICT DO NOTHING`);
     } else if (classified.kind === 'evidence') {
       await this._runAsync(`INSERT INTO ${this._qualified('evidence')} (id, org_id, project_id, producer_id, json)
-        VALUES (${escapeSqlLiteral(classified.id)}, ${escapeSqlLiteral(classified.orgId)}, ${escapeSqlLiteral(classified.projectId)}, ${escapeSqlLiteral(obj.producer)}, ${toJson(obj)})
+        VALUES (${escapeSqlLiteral(classified.id)}, ${escapeSqlLiteral(classified.orgId)}, ${escapeSqlLiteral(classified.projectId)}, ${escapeSqlLiteral(obj.producer)}, ${json})
         ON CONFLICT (id) DO UPDATE SET producer_id = EXCLUDED.producer_id, json = EXCLUDED.json`);
       await this._runAsync(`INSERT INTO ${this._qualified('principals')} (id, principal_type, name, json)
         VALUES (${escapeSqlLiteral(obj.producer)}, 'service', 'evidence producer', ${toJson({ id: obj.producer })})
         ON CONFLICT (id) DO NOTHING`);
     } else if (classified.kind === 'decision') {
       await this._runAsync(`INSERT INTO ${this._qualified('decisions')} (id, org_id, project_id, change_id, decider_id, json)
-        VALUES (${escapeSqlLiteral(classified.id)}, ${escapeSqlLiteral(classified.orgId)}, ${escapeSqlLiteral(classified.projectId)}, ${escapeSqlLiteral(obj.changeId)}, ${escapeSqlLiteral(obj.decider)}, ${toJson(obj)})
+        VALUES (${escapeSqlLiteral(classified.id)}, ${escapeSqlLiteral(classified.orgId)}, ${escapeSqlLiteral(classified.projectId)}, ${escapeSqlLiteral(obj.changeId)}, ${escapeSqlLiteral(obj.decider)}, ${json})
         ON CONFLICT (id) DO UPDATE SET change_id = EXCLUDED.change_id, decider_id = EXCLUDED.decider_id, json = EXCLUDED.json`);
       await this._runAsync(`INSERT INTO ${this._qualified('change_decisions')} (change_id, decision_id)
         VALUES (${escapeSqlLiteral(obj.changeId)}, ${escapeSqlLiteral(classified.id)}) ON CONFLICT DO NOTHING`);
-      const rows = await this._runAsync(`SELECT work_id FROM ${this._qualified('changes')}
+      await this._runAsync(`INSERT INTO ${this._qualified('work_decisions')} (work_id, decision_id)
+        SELECT work_id, ${escapeSqlLiteral(classified.id)} FROM ${this._qualified('changes')}
         WHERE id = ${escapeSqlLiteral(obj.changeId)}
           AND org_id = ${escapeSqlLiteral(classified.orgId)}
-          AND project_id = ${escapeSqlLiteral(classified.projectId)}`);
-      if (rows.rows?.[0]?.work_id) {
-        await this._runAsync(`INSERT INTO ${this._qualified('work_decisions')} (work_id, decision_id)
-          VALUES (${escapeSqlLiteral(rows.rows[0].work_id)}, ${escapeSqlLiteral(classified.id)}) ON CONFLICT DO NOTHING`);
-      }
+          AND project_id = ${escapeSqlLiteral(classified.projectId)}
+          AND work_id <> ''
+        ON CONFLICT DO NOTHING`);
     } else if (classified.kind === 'capability') {
       await this._runAsync(`INSERT INTO ${this._qualified('capabilities')} (id, principal_id, scope, allowed, denied, expires_at, credential, json)
-        VALUES (${escapeSqlLiteral(classified.id)}, ${escapeSqlLiteral(obj.principalId)}, ${toJson(obj.scope)}, ${toJson(obj.allowed)}, ${toJson(obj.denied)}, ${escapeSqlLiteral(obj.expiresAt)}, ${escapeSqlLiteral(obj.credential)}, ${toJson(obj)})
+        VALUES (${escapeSqlLiteral(classified.id)}, ${escapeSqlLiteral(obj.principalId)}, ${toJson(obj.scope)}, ${toJson(obj.allowed)}, ${toJson(obj.denied)}, ${escapeSqlLiteral(obj.expiresAt)}, ${escapeSqlLiteral(obj.credential)}, ${json})
         ON CONFLICT (id) DO UPDATE SET principal_id = EXCLUDED.principal_id, scope = EXCLUDED.scope, allowed = EXCLUDED.allowed,
           denied = EXCLUDED.denied, expires_at = EXCLUDED.expires_at, credential = EXCLUDED.credential, json = EXCLUDED.json`);
       await this._runAsync(`INSERT INTO ${this._qualified('principals')} (id, principal_type, name, json)
@@ -1126,6 +1182,17 @@ class PostgresStore {
     const normalized = dirRel.endsWith('/') ? dirRel.slice(0, -1) : dirRel;
     const prefix = `${normalized}/`;
     const limitClause = Number.isInteger(limit) && limit > 0 ? ` LIMIT ${Math.min(limit, MAX_BULK_RECORD_READS)}` : '';
+    if (!includeDirs) {
+      const key = `(left(path, length(path) - 5)) COLLATE "C"`;
+      const upper = `${normalized}0`; // '/' + 1: exact literal prefix range.
+      return `SELECT substring(${key} from ${[...prefix].length + 1}) AS name
+        FROM ${this._qualified('records')}
+        WHERE right(path, 5) = '.json'
+          AND ${key} >= ${escapeSqlLiteral(prefix)} AND ${key} < ${escapeSqlLiteral(upper)}
+          AND position('/' in substring(${key} from ${[...prefix].length + 1})) = 0
+          ${cursor ? `AND ${key} > ${escapeSqlLiteral(prefix + cursor)}` : ''}
+        ORDER BY ${key} ${limitClause}`;
+    }
     const restExpr = `substring(path from ${[...prefix].length + 1})`;
     const nameExpr = includeDirs
       ? `CASE WHEN position('/' in ${restExpr}) > 0 THEN split_part(${restExpr}, '/', 1)
@@ -1137,7 +1204,7 @@ class PostgresStore {
     return `
       SELECT DISTINCT (${nameExpr}) COLLATE "C" AS name
       FROM ${this._qualified('records')}
-      WHERE starts_with(path, ${escapeSqlLiteral(prefix)})
+      WHERE path COLLATE "C" >= ${escapeSqlLiteral(prefix)} AND path COLLATE "C" < ${escapeSqlLiteral(`${normalized}0`)}
         ${cursorClause}
         AND (${nameExpr}) IS NOT NULL
       ORDER BY name
@@ -1285,9 +1352,15 @@ class PostgresStore {
     const safeAttempts = Math.min(100, Math.max(1, Math.trunc(maxAttempts)));
     const id = await this.nextIdAsync('job', 'J');
     const at = new Date(availableAt).toISOString();
-    const safeDepth = maxQueueDepth == null ? null : Math.min(10_000_000, Math.max(1, Math.trunc(maxQueueDepth)));
-    const safeDedupeKey = dedupeKey == null ? null : String(dedupeKey).slice(0, 240);
+    const safeDepth = normalizeQueueDepth(maxQueueDepth);
+    const safeDedupeKey = normalizeDedupeKey(dedupeKey);
     const safeDependsOn = normalizeJobDependencies(dependsOn);
+    const requestedJob = { kind, payload, orgId, projectId, workId, maxAttempts: safeAttempts, dependsOn: safeDependsOn, priority: safePriority };
+    const replay = async () => {
+      const rows = await this._fetchJsonRowsAsync(`SELECT ${replayColumns} FROM ${this._qualified('jobs')} WHERE dedupe_key = ${escapeSqlLiteral(safeDedupeKey)} LIMIT 1`);
+      if (!rows.length) throw new Error('deduplicated job is unavailable');
+      return replayJob(rows[0], requestedJob);
+    };
     const validateDependencies = async () => {
       if (!safeDependsOn.length) return;
       const rows = await this._fetchJsonRowsAsync(`SELECT id, dedupe_key AS key FROM ${this._qualified('jobs')}
@@ -1329,12 +1402,12 @@ class PostgresStore {
       });
     }
     if (typeof inserted === 'string' && inserted.startsWith('dedupe:')) {
-      return { id: inserted.slice('dedupe:'.length), kind, payload, orgId, projectId, workId, status: 'deduplicated', attempts: 0, maxAttempts: safeAttempts, availableAt: at, dedupeKey: safeDedupeKey, dependsOn: safeDependsOn, priority: safePriority };
+      return replay();
     }
     if (!inserted && safeDedupeKey) {
       const existing = await this._runAsync(`SELECT id FROM ${this._qualified('jobs')} WHERE dedupe_key = ${escapeSqlLiteral(safeDedupeKey)} LIMIT 1`);
       if (existing) {
-        return { id: existing, kind, payload, orgId, projectId, workId, status: 'deduplicated', attempts: 0, maxAttempts: safeAttempts, availableAt: at, dedupeKey: safeDedupeKey, dependsOn: safeDependsOn, priority: safePriority };
+        return replay();
       }
     }
     if (safeDepth != null && orgId && projectId && !inserted) {
@@ -1350,7 +1423,7 @@ class PostgresStore {
     const normalized = jobs.map((job) => {
       if (!job || typeof job.kind !== 'string' || !job.kind) throw new Error('job kind is required');
       const availableAt = new Date(job.availableAt || Date.now()).toISOString();
-      const dedupeKey = job.dedupeKey == null ? null : String(job.dedupeKey).slice(0, 240);
+      const dedupeKey = normalizeDedupeKey(job.dedupeKey);
       return {
         ...job,
         payload: job.payload ?? {},
@@ -1361,21 +1434,28 @@ class PostgresStore {
         maxAttempts: Math.min(100, Math.max(1, Math.trunc(job.maxAttempts ?? 5))),
       };
     });
+    const requestedByKey = new Map();
+    for (const job of normalized) {
+      if (!job.dedupeKey) continue;
+      if (requestedByKey.has(job.dedupeKey)) replayJob(requestedByKey.get(job.dedupeKey), job);
+      else requestedByKey.set(job.dedupeKey, { ...job, key: job.dedupeKey });
+    }
     const scopes = new Set(normalized.map((job) => `${job.orgId || ''}\u0000${job.projectId || ''}`));
     if (scopes.size > 1) throw new Error('job batch must use one organization and project scope');
     const orgId = normalized[0].orgId || null;
     const projectId = normalized[0].projectId || null;
     const batchDedupeKeys = new Set(normalized.map((job) => job.dedupeKey).filter(Boolean));
     assertDependencyAcyclic(normalized.filter((job) => job.dedupeKey));
-    const safeDepth = maxQueueDepth == null ? null : Math.min(10_000_000, Math.max(1, Math.trunc(maxQueueDepth)));
+    const safeDepth = normalizeQueueDepth(maxQueueDepth);
     return this.transactionAsync(async () => {
       if (safeDepth != null && orgId && projectId) {
         await this._runAsync(`SELECT id FROM ${this._qualified('projects')} WHERE id = ${escapeSqlLiteral(projectId)} FOR UPDATE`);
       }
       const dedupeKeys = normalized.map((job) => job.dedupeKey).filter(Boolean);
       const existing = dedupeKeys.length
-        ? await this._fetchJsonRowsAsync(`SELECT dedupe_key AS key, id FROM ${this._qualified('jobs')} WHERE dedupe_key IN (${dedupeKeys.map(escapeSqlLiteral).join(',')})`)
+        ? await this._fetchJsonRowsAsync(`SELECT ${replayColumns} FROM ${this._qualified('jobs')} WHERE dedupe_key IN (${dedupeKeys.map(escapeSqlLiteral).join(',')})`)
         : [];
+      for (const row of existing) replayJob(row, requestedByKey.get(row.key));
       const existingKeys = new Set(existing.map((row) => row.key));
       const dependencyKeys = [...new Set(normalized.flatMap((job) => job.dependsOn))];
       const externalDependencies = dependencyKeys.filter((dependency) => !batchDedupeKeys.has(dependency));
@@ -1409,14 +1489,17 @@ class PostgresStore {
       ) SELECT COALESCE(json_agg(row_to_json(inserted)), '[]'::json)::text AS rows FROM inserted`);
       await this._notifyJobsAsync();
       const insertedIds = new Set(inserted.map((row) => row.id));
-      const insertedByKey = new Map(inserted.filter((row) => row.key).map((row) => [row.key, row.id]));
       const resolved = dedupeKeys.length
-        ? await this._fetchJsonRowsAsync(`SELECT dedupe_key AS key, id FROM ${this._qualified('jobs')} WHERE dedupe_key IN (${dedupeKeys.map(escapeSqlLiteral).join(',')})`)
+        ? await this._fetchJsonRowsAsync(`SELECT ${replayColumns} FROM ${this._qualified('jobs')} WHERE dedupe_key IN (${dedupeKeys.map(escapeSqlLiteral).join(',')})`)
         : [];
-      const resolvedByKey = new Map(resolved.map((row) => [row.key, row.id]));
+      const resolvedByKey = new Map(resolved.map((row) => [row.key, row]));
       return normalized.map((job, index) => {
-        const id = insertedIds.has(ids[index]) ? ids[index] : resolvedByKey.get(job.dedupeKey) || existing.find((row) => row.key === job.dedupeKey)?.id || insertedByKey.get(job.dedupeKey);
-        return { id, kind: job.kind, payload: job.payload, orgId: job.orgId || null, projectId: job.projectId || null, workId: job.workId || null, status: insertedIds.has(ids[index]) ? 'queued' : 'deduplicated', attempts: 0, maxAttempts: job.maxAttempts, availableAt: job.availableAt, dedupeKey: job.dedupeKey, dependsOn: job.dependsOn, priority: job.priority };
+        if (!insertedIds.has(ids[index])) {
+          const stored = resolvedByKey.get(job.dedupeKey);
+          if (!stored) throw new Error('deduplicated job is unavailable');
+          return replayJob(stored, job);
+        }
+        return { id: ids[index], kind: job.kind, payload: job.payload, orgId: job.orgId || null, projectId: job.projectId || null, workId: job.workId || null, status: 'queued', attempts: 0, maxAttempts: job.maxAttempts, availableAt: job.availableAt, dedupeKey: job.dedupeKey, dependsOn: job.dependsOn, priority: job.priority };
       });
     });
   }
@@ -1476,8 +1559,14 @@ class PostgresStore {
     const safeProjectBurst = Math.min(1_000, Math.max(1, Math.trunc(projectBurst)));
     const attemptAssignment = safeAttempts == null ? 'j.max_attempts' : String(safeAttempts);
     const leaseToken = randomBytes(24).toString('hex');
+    const jobs = this._qualified('jobs');
+    const ready = `(j.status = 'queued' AND j.available_at <= NOW()) OR (j.status = 'leased' AND j.leased_until < NOW() AND j.attempts < j.max_attempts)`;
+    const dependenciesReady = `(j.depends_on = '[]'::jsonb OR NOT EXISTS (
+      SELECT 1 FROM jsonb_array_elements_text(COALESCE(j.depends_on, '[]'::jsonb)) AS dependency(reference)
+      LEFT JOIN ${jobs} AS dependency_job ON dependency_job.id = dependency.reference OR dependency_job.dedupe_key = dependency.reference
+      WHERE dependency_job.id IS NULL OR dependency_job.status <> 'completed'))`;
     return this._runJsonCommandAsync(`
-      WITH expired AS (
+      WITH RECURSIVE expired AS (
         SELECT id
         FROM ${this._qualified('jobs')}
         WHERE status = 'leased' AND leased_until < NOW() AND attempts >= max_attempts
@@ -1491,48 +1580,45 @@ class PostgresStore {
         FROM expired
         WHERE j.id = expired.id
         RETURNING j.id
-      ), blocked AS (
-        UPDATE ${this._qualified('jobs')} AS j
-        SET status = 'failed', leased_until = NULL, worker_id = NULL, lease_token = NULL,
-            last_error = 'dependency failed', updated_at = NOW()
-        WHERE j.status = 'queued'
+      ), failed_dependencies AS (
+        SELECT j.id FROM ${jobs} AS j
+        WHERE j.status = 'queued' AND j.depends_on <> '[]'::jsonb
           AND EXISTS (
-            SELECT 1
-            FROM jsonb_array_elements_text(COALESCE(j.depends_on, '[]'::jsonb)) AS dependency(reference)
-            LEFT JOIN ${this._qualified('jobs')} AS dependency_job
+            SELECT 1 FROM jsonb_array_elements_text(j.depends_on) AS dependency(reference)
+            LEFT JOIN ${jobs} AS dependency_job
               ON dependency_job.id = dependency.reference OR dependency_job.dedupe_key = dependency.reference
             WHERE dependency_job.id IS NULL OR dependency_job.status IN ('failed', 'cancelled')
           )
-        RETURNING j.id
-      ), ranked AS (
-        SELECT id, row_number() OVER (
-          PARTITION BY org_id, project_id ORDER BY priority DESC, created_at, id
-        ) AS project_rank
-        FROM ${this._qualified('jobs')} AS j
-        WHERE ((status = 'queued' AND available_at <= NOW())
-           OR (status = 'leased' AND leased_until < NOW() AND attempts < max_attempts))
-          AND NOT EXISTS (
-            SELECT 1
-            FROM jsonb_array_elements_text(COALESCE(j.depends_on, '[]'::jsonb)) AS dependency(reference)
-            LEFT JOIN ${this._qualified('jobs')} AS dependency_job
-              ON dependency_job.id = dependency.reference OR dependency_job.dedupe_key = dependency.reference
-            WHERE dependency_job.id IS NULL OR dependency_job.status <> 'completed'
-          )
-      ), scope_count AS (
-        SELECT COUNT(*) AS scopes FROM ranked WHERE project_rank = 1
+        ORDER BY j.created_at, j.id FOR UPDATE OF j SKIP LOCKED LIMIT 1000
+      ), blocked AS (
+        UPDATE ${jobs} AS j SET status = 'failed', leased_until = NULL, worker_id = NULL, lease_token = NULL,
+          last_error = 'dependency failed', updated_at = NOW()
+        FROM failed_dependencies f WHERE j.id = f.id RETURNING j.id
+      ), scopes(org, project) AS (
+        (SELECT COALESCE(org_id, ''), COALESCE(project_id, '') FROM ${jobs}
+          WHERE status IN ('queued', 'leased') ORDER BY COALESCE(org_id, ''), COALESCE(project_id, '') LIMIT 1)
+        UNION ALL
+        SELECT next.org, next.project FROM scopes s CROSS JOIN LATERAL (
+          SELECT COALESCE(org_id, '') AS org, COALESCE(project_id, '') AS project FROM ${jobs}
+          WHERE status IN ('queued', 'leased') AND (COALESCE(org_id, ''), COALESCE(project_id, '')) > (s.org, s.project)
+          ORDER BY COALESCE(org_id, ''), COALESCE(project_id, '') LIMIT 1
+        ) next
+      ), ready_scopes AS MATERIALIZED (
+        SELECT s.* FROM scopes s WHERE EXISTS (
+          SELECT 1 FROM ${jobs} j WHERE j.status IN ('queued', 'leased')
+            AND COALESCE(j.org_id, '') = s.org AND COALESCE(j.project_id, '') = s.project
+            AND (${ready}) AND ${dependenciesReady}
+        )
       ), candidates AS (
-        SELECT j.id
-        FROM ${this._qualified('jobs')} j
-        JOIN ranked r ON r.id = j.id
-        CROSS JOIN scope_count s
-        WHERE (r.project_rank <= ${safeProjectBurst} OR s.scopes <= 1)
-          -- Recheck the lock target itself. A concurrent claimant may have
-          -- committed since ranked took its statement snapshot.
-          AND ((j.status = 'queued' AND j.available_at <= NOW())
-            OR (j.status = 'leased' AND j.leased_until < NOW() AND j.attempts < j.max_attempts))
-        ORDER BY j.priority DESC, j.created_at, j.id
-        FOR UPDATE OF j SKIP LOCKED
-        LIMIT ${safeLimit}
+        SELECT picked.id FROM ready_scopes s CROSS JOIN LATERAL (
+          SELECT j.id, j.priority, j.created_at FROM ${jobs} j
+          WHERE j.status IN ('queued', 'leased')
+            AND COALESCE(j.org_id, '') = s.org AND COALESCE(j.project_id, '') = s.project
+            AND (${ready}) AND ${dependenciesReady}
+          ORDER BY j.priority DESC, j.created_at, j.id
+          FOR UPDATE OF j SKIP LOCKED
+          LIMIT (CASE WHEN (SELECT COUNT(*) FROM ready_scopes) <= 1 THEN ${safeLimit} ELSE ${Math.min(safeLimit, safeProjectBurst)} END)
+        ) picked ORDER BY picked.priority DESC, picked.created_at, picked.id LIMIT ${safeLimit}
       )
       , updated AS (
         UPDATE ${this._qualified('jobs')} j
@@ -1544,7 +1630,7 @@ class PostgresStore {
         WHERE j.id = candidates.id
         RETURNING j.id, j.kind, j.payload, j.org_id AS "orgId", j.project_id AS "projectId", j.work_id AS "workId", j.status, j.attempts,
                   j.available_at AS "availableAt", j.leased_until AS "leasedUntil",
-                  j.worker_id AS "workerId", j.lease_token AS "leaseToken", j.max_attempts AS "maxAttempts", j.depends_on AS "dependsOn", j.priority
+                  j.worker_id AS "workerId", j.lease_token AS "leaseToken", j.max_attempts AS "maxAttempts", j.depends_on AS "dependsOn", j.dedupe_key AS "dedupeKey", j.priority
       )
       SELECT COALESCE(json_agg(row_to_json(updated)), '[]'::json)::text AS rows FROM updated
     `);
@@ -1641,9 +1727,14 @@ class PostgresStore {
   async putArtifactAsync(bytes) {
     const buffer = Buffer.isBuffer(bytes) ? bytes : Buffer.from(String(bytes), 'utf8');
     const hash = createHash('sha256').update(buffer).digest('hex');
-    await this._runAsync(`INSERT INTO ${this._qualified('artifacts')} (hash, bytes)
-      VALUES (${escapeSqlLiteral(hash)}, ${escapeSqlLiteral(buffer)})
-      ON CONFLICT (hash) DO UPDATE SET bytes = EXCLUDED.bytes`);
+    try {
+      await this._queryAsync(`INSERT INTO ${this._qualified('artifacts')} (hash, bytes)
+        VALUES ($1, $2) ON CONFLICT (hash) DO UPDATE SET bytes = EXCLUDED.bytes`, [hash, buffer]);
+    } catch (error) {
+      if (this._asyncTransaction.getStore() || !['ECONNREFUSED', 'ENOTFOUND'].includes(error.code)) throw error;
+      await this._runAsync(`INSERT INTO ${this._qualified('artifacts')} (hash, bytes)
+        VALUES (${escapeSqlLiteral(hash)}, ${escapeSqlLiteral(buffer)}) ON CONFLICT (hash) DO UPDATE SET bytes = EXCLUDED.bytes`);
+    }
     return { hash, rel: `artifacts/${hash.slice(0, 2)}/${hash}` };
   }
 
@@ -1654,9 +1745,14 @@ class PostgresStore {
   }
 
   async getArtifactAsync(hash) {
-    const rows = await this._fetchJsonRowsAsync(`SELECT encode(bytes, 'base64') AS bytes FROM ${this._qualified('artifacts')} WHERE hash = ${escapeSqlLiteral(hash)}`);
-    if (!rows[0]) return null;
-    return Buffer.from(rows[0].bytes, 'base64');
+    try {
+      const { rows } = await this._queryAsync(`SELECT bytes FROM ${this._qualified('artifacts')} WHERE hash = $1`, [hash]);
+      return rows[0]?.bytes ?? null;
+    } catch (error) {
+      if (this._asyncTransaction.getStore() || !['ECONNREFUSED', 'ENOTFOUND'].includes(error.code)) throw error;
+      const rows = await this._fetchJsonRowsAsync(`SELECT encode(bytes, 'base64') AS bytes FROM ${this._qualified('artifacts')} WHERE hash = ${escapeSqlLiteral(hash)}`);
+      return rows[0] ? Buffer.from(rows[0].bytes, 'base64') : null;
+    }
   }
 
   audit(entry) {
@@ -1733,14 +1829,12 @@ class PostgresStore {
   }
 
   async closeAsync() {
+    this._closing = true;
     for (const waiter of this._jobWaiters) waiter(false);
-    this._jobWaiters.clear();
-    if (this._jobListenerClient) {
-      const client = this._jobListenerClient;
-      this._jobListenerClient = null;
-      await client.query('UNLISTEN *').catch(() => {});
-      await client.end().catch(() => {});
-    }
+    await this._jobListenerPromise?.catch(() => {});
+    const client = this._jobListenerClient;
+    this._jobListenerClient = null;
+    if (client) await client.end().catch(() => {});
     await this.pool.end();
   }
 
@@ -1812,12 +1906,13 @@ class PostgresStore {
   async releaseWriterLeaseAsync({ name = 'primary', owner, fencingToken } = {}) {
     if (!owner || !Number.isSafeInteger(Number(fencingToken))) throw new Error('writer lease release identity is invalid');
     const rows = await this._runJsonCommandAsync(`
-      WITH removed AS (
-        DELETE FROM ${this._qualified('writer_leases')}
-        WHERE name = ${escapeSqlLiteral(name)} AND owner = ${escapeSqlLiteral(owner)} AND fencing_token = ${Number(fencingToken)}
+      WITH released AS (
+        UPDATE ${this._qualified('writer_leases')}
+        SET lease_until = '-infinity', updated_at = NOW()
+        WHERE name = ${escapeSqlLiteral(name)} AND owner = ${escapeSqlLiteral(owner)} AND fencing_token = ${Number(fencingToken)} AND lease_until <> '-infinity'
         RETURNING name
       )
-      SELECT COALESCE(json_agg(row_to_json(removed)), '[]'::json)::text AS rows FROM removed
+      SELECT COALESCE(json_agg(row_to_json(released)), '[]'::json)::text AS rows FROM released
     `);
     return Boolean(rows[0]);
   }
@@ -1912,7 +2007,7 @@ class PostgresStore {
   }
 
   async readHumanSessionAsync(sessionId) {
-    const rows = await this._runAsync(`SELECT json FROM ${this._qualified('human_sessions')} WHERE id = ${escapeSqlLiteral(sessionId)} LIMIT 1`);
+    const rows = await this._fetchJsonRowsAsync(`SELECT json FROM ${this._qualified('human_sessions')} WHERE id = ${escapeSqlLiteral(sessionId)} LIMIT 1`);
     return rows[0]?.json || null;
   }
 

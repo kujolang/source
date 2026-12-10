@@ -1,9 +1,9 @@
 // Export Git objects without checkout filters, hooks, archive attributes, local
 // credentials, or a .git directory. Repository commands run only in the runner.
-import { execFile } from 'node:child_process';
+import { execFile, spawn } from 'node:child_process';
 import { promisify } from 'node:util';
 import { createHash } from 'node:crypto';
-import { mkdir, writeFile, chmod, realpath, readdir, lstat } from 'node:fs/promises';
+import { mkdir, open, rm, chmod, realpath, readdir, lstat } from 'node:fs/promises';
 import path from 'node:path';
 import { acknowledgeExecutionCleanup } from './execution-attempts.js';
 import { digest } from './integration-planner.js';
@@ -61,27 +61,68 @@ export async function exportCandidate({ repository, candidate, workspace, signal
     for (let i = 1; i < parts.length; i++) if (seen.has(parts.slice(0, i).join('/'))) throw new Error('candidate file/directory collision');
   }
   if (files.length) {
-    const objects = await git(repository, ['cat-file', '--batch'], {
-      input: files.map((file) => file.object).join('\n') + '\n', signal,
-      maxBuffer: bytes + files.length * 128 + 1024,
+    signal?.throwIfAborted();
+    const child = spawn('git', ['-c', 'core.hooksPath=/dev/null', '--git-dir', repository, 'cat-file', '--batch'], {
+      signal, timeout: 30000,
+      env: { PATH: process.env.PATH || '/usr/bin:/bin', GIT_CONFIG_NOSYSTEM: '1', GIT_CONFIG_GLOBAL: '/dev/null', GIT_ATTR_NOSYSTEM: '1', GIT_NO_REPLACE_OBJECTS: '1' },
     });
-    let offset = 0;
-    for (const file of files) {
+    let stderr = '';
+    child.stderr.on('data', (chunk) => { stderr = (stderr + chunk.toString()).slice(-8192); });
+    const completed = new Promise((resolve, reject) => {
+      child.on('error', reject);
+      child.on('close', (code, killedSignal) => code === 0 ? resolve() : reject(new Error(`candidate Git export failed (${code ?? killedSignal}): ${stderr}`)));
+    });
+    completed.catch(() => {}); // observed below, including early stream failure
+    child.stdin.on('error', () => {}); // exit/stream checks report failed input
+    child.stdin.end(files.map((file) => file.object).join('\n') + '\n');
+    const stream = child.stdout[Symbol.asyncIterator]();
+    let chunk = Buffer.alloc(0); let offset = 0;
+    const take = async (max) => {
       signal?.throwIfAborted();
-      const newline = objects.indexOf(10, offset);
-      if (newline < 0 || objects.subarray(offset, newline).toString() !== `${file.object} blob ${file.size}`) throw new Error('candidate blob header mismatch');
-      offset = newline + 1;
-      const content = objects.subarray(offset, offset + file.size);
-      if (content.length !== file.size || objects[offset + file.size] !== 10) throw new Error('candidate blob length mismatch');
-      const actual = createHash(file.object.length === 40 ? 'sha1' : 'sha256').update(`blob ${file.size}\0`).update(content).digest('hex');
-      if (actual !== file.object) throw new Error('candidate blob content integrity mismatch');
-      offset += file.size + 1;
-      const destination = path.join(workspace, file.name);
-      await mkdir(path.dirname(destination), { recursive: true, mode: 0o700 });
-      await writeFile(destination, content, { flag: 'wx', mode: file.mode === '100755' ? 0o700 : 0o600 });
-      await chmod(destination, file.mode === '100755' ? 0o700 : 0o600);
+      if (offset === chunk.length) {
+        const item = await stream.next();
+        if (item.done) return null;
+        chunk = item.value; offset = 0;
+      }
+      const part = chunk.subarray(offset, offset + max); offset += part.length;
+      return part;
+    };
+    const created = new Set();
+    try {
+      for (const file of files) {
+        let header = '';
+        while (!header.endsWith('\n')) {
+          const byte = await take(1);
+          if (!byte || header.length >= 128) throw new Error('candidate blob header mismatch');
+          header += byte.toString('ascii');
+        }
+        if (header !== `${file.object} blob ${file.size}\n`) throw new Error('candidate blob header mismatch');
+        const destination = path.join(workspace, file.name);
+        created.add(file.name.split('/')[0]);
+        await mkdir(path.dirname(destination), { recursive: true, mode: 0o700 });
+        const handle = await open(destination, 'wx', file.mode === '100755' ? 0o700 : 0o600);
+        const hash = createHash(file.object.length === 40 ? 'sha1' : 'sha256').update(`blob ${file.size}\0`);
+        try {
+          for (let remaining = file.size; remaining > 0;) {
+            const part = await take(remaining);
+            if (!part) throw new Error('candidate blob length mismatch');
+            hash.update(part); await handle.writeFile(part); remaining -= part.length;
+          }
+        } finally { await handle.close(); }
+        const newline = await take(1);
+        if (!newline || newline[0] !== 10) throw new Error('candidate blob length mismatch');
+        if (hash.digest('hex') !== file.object) throw new Error('candidate blob content integrity mismatch');
+        await chmod(destination, file.mode === '100755' ? 0o700 : 0o600);
+      }
+      if (await take(1)) throw new Error('candidate blob stream has trailing data');
+      await completed;
+    } catch (error) {
+      child.stdout.destroy(); child.stdin.destroy();
+      child.kill('SIGKILL');
+      await completed.catch(() => {});
+      for (const name of created) await rm(path.join(workspace, name), { recursive: true, force: true });
+      throw error;
     }
-    if (offset !== objects.length) throw new Error('candidate blob stream has trailing data');
   }
   await chmod(workspace, 0o700);
   return { files: files.length, bytes, commit: candidate.headCommit, tree };

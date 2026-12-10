@@ -1,0 +1,300 @@
+{
+  "date": "2026-11-29",
+  "baseline": "9a2ce9c5e41c7b700fa03f6b73633aaf8142d5e0",
+  "implementationCommit": "262a6d15d0009a177bf3619cb175993d97a59461",
+  "node": "v26.12.1",
+  "git": "git version 2.42.0",
+  "postgres": "14.20",
+  "records": [
+    {
+      "file": "audit-results/prerelease-second-2026-11-29/api-before.log",
+      "sha256": "90d4a9d0a623ff7783efb8860767075d60a8df968e3971e919cf9ae1c408774c",
+      "counts": {
+        "tests": 1,
+        "pass": 0,
+        "fail": 1,
+        "cancelled": 0,
+        "skipped": 0,
+        "duration_ms": 763.561484
+      },
+      "diskExhaustion": false
+    },
+    {
+      "file": "audit-results/prerelease-second-2026-11-29/api-final.log",
+      "sha256": "13f3d7b8695928c3358ef8305bbc21200ee0a35ae4f85ef54534bdf6e556fa23",
+      "command": "node --test tests/api-job-keys.test.js",
+      "counts": {
+        "tests": 1,
+        "pass": 1,
+        "fail": 0,
+        "cancelled": 0,
+        "skipped": 0,
+        "duration_ms": 554.173616
+      },
+      "diskExhaustion": false
+    },
+    {
+      "file": "audit-results/prerelease-second-2026-11-29/baseline.log",
+      "sha256": "8bf41213b24073f948725ae09b4ac07863e4294feb36a6394026d0edc0f9c082",
+      "command": "GIT_CONFIG_COUNT=1 GIT_CONFIG_KEY_0=credential.helper GIT_CONFIG_VALUE_0='' GIT_TERMINAL_PROMPT=0 npm test",
+      "counts": {
+        "tests": 455,
+        "pass": 414,
+        "fail": 0,
+        "cancelled": 0,
+        "skipped": 41,
+        "duration_ms": 340343.55045
+      },
+      "diskExhaustion": false
+    },
+    {
+      "file": "audit-results/prerelease-second-2026-11-29/cloudflare.log",
+      "sha256": "6eca32e4469e70780476b362df83e0d735adbd37df125395e1131da598088891",
+      "command": "npm run test:cloudflare",
+      "counts": {
+        "tests": 6,
+        "pass": 6,
+        "fail": 0,
+        "cancelled": 0,
+        "skipped": 0,
+        "duration_ms": 371.262004
+      },
+      "diskExhaustion": false
+    },
+    {
+      "file": "audit-results/prerelease-second-2026-11-29/dependencies.log",
+      "sha256": "27f25c80936b860c29523c446ef4d6c6759eace22d1b06b656e7070de8348b1f",
+      "command": "npm audit --omit=dev",
+      "diskExhaustion": false
+    },
+    {
+      "file": "audit-results/prerelease-second-2026-11-29/docker.log",
+      "sha256": "dcb113b60d93597bc43f31d05f5f09204cce5f7207e1f0bda7f43b1cf170ef3b",
+      "command": "docker info",
+      "diskExhaustion": false
+    },
+    {
+      "file": "audit-results/prerelease-second-2026-11-29/fleet-retry.log",
+      "sha256": "6fe5077519b8458f0f3f0ab86cbd5472e3d249486b46b36dbbe134b816e0653b",
+      "counts": {
+        "tests": 1,
+        "pass": 1,
+        "fail": 0,
+        "cancelled": 0,
+        "skipped": 0,
+        "duration_ms": 20052.408942
+      },
+      "diskExhaustion": false
+    },
+    {
+      "file": "audit-results/prerelease-second-2026-11-29/focused.log",
+      "sha256": "13cfd063690d88a39fff73f3661f8084f01242184284d897226d187063c2f864",
+      "counts": {
+        "tests": 59,
+        "pass": 59,
+        "fail": 0,
+        "cancelled": 0,
+        "skipped": 0,
+        "duration_ms": 17506.03804
+      },
+      "diskExhaustion": false
+    },
+    {
+      "file": "audit-results/prerelease-second-2026-11-29/format.log",
+      "sha256": "b8089469d07361a635cef3f6f1107f870a3b6a27b658dc1fc74b358381b4e8a6",
+      "command": "npm run format:check",
+      "diskExhaustion": false
+    },
+    {
+      "file": "audit-results/prerelease-second-2026-11-29/full-final.log",
+      "sha256": "3ed61dbadc7274c2cf1e4338b05e2599b5b342df1a12114d37e4cbb0c7cade38",
+      "command": "GIT_CONFIG_COUNT=1 GIT_CONFIG_KEY_0=credential.helper GIT_CONFIG_VALUE_0='' GIT_TERMINAL_PROMPT=0 npm test",
+      "counts": {
+        "tests": 466,
+        "pass": 420,
+        "fail": 0,
+        "cancelled": 0,
+        "skipped": 46,
+        "duration_ms": 526077.121971
+      },
+      "diskExhaustion": false
+    },
+    {
+      "file": "audit-results/prerelease-second-2026-11-29/full-storage-failure.log",
+      "sha256": "9c82997d0a35974157a34201b76c570084727c73981192f516e72e3436feaf6f",
+      "counts": {
+        "tests": 466,
+        "pass": 404,
+        "fail": 16,
+        "cancelled": 0,
+        "skipped": 46,
+        "duration_ms": 222617.81405
+      },
+      "diskExhaustion": true
+    },
+    {
+      "file": "audit-results/prerelease-second-2026-11-29/full-timeout-failure.log",
+      "sha256": "d83efa9b89ca43e50a4eed2a2f6fd6595e0782be776c4d4bf854f9e7022a5e32",
+      "counts": {
+        "tests": 466,
+        "pass": 419,
+        "fail": 1,
+        "cancelled": 0,
+        "skipped": 46,
+        "duration_ms": 482651.277243
+      },
+      "diskExhaustion": false
+    },
+    {
+      "file": "audit-results/prerelease-second-2026-11-29/full.log",
+      "sha256": "8bb905362a0d7356d62860d885888270312ed3494aedcebc076397c812c59db8",
+      "counts": {
+        "tests": 466,
+        "pass": 420,
+        "fail": 0,
+        "cancelled": 0,
+        "skipped": 46,
+        "duration_ms": 256359.836253
+      },
+      "diskExhaustion": false
+    },
+    {
+      "file": "audit-results/prerelease-second-2026-11-29/integration.log",
+      "sha256": "c605862028f7a0e77bad4745efe444c4ec2f93d50441ca0d9c1470957e2d9144",
+      "command": "GIT_CONFIG_COUNT=1 GIT_CONFIG_KEY_0=credential.helper GIT_CONFIG_VALUE_0='' GIT_TERMINAL_PROMPT=0 npm run test:integration",
+      "counts": {
+        "tests": 25,
+        "pass": 25,
+        "fail": 0,
+        "cancelled": 0,
+        "skipped": 0,
+        "duration_ms": 288910.015873
+      },
+      "diskExhaustion": false
+    },
+    {
+      "file": "audit-results/prerelease-second-2026-11-29/lint-final.log",
+      "sha256": "f2b6355489f0616efafc6f6d9ebafd237fa97bf916304e83570658c15815456c",
+      "command": "npm run lint",
+      "diskExhaustion": false
+    },
+    {
+      "file": "audit-results/prerelease-second-2026-11-29/lint.log",
+      "sha256": "f2b6355489f0616efafc6f6d9ebafd237fa97bf916304e83570658c15815456c",
+      "diskExhaustion": false
+    },
+    {
+      "file": "audit-results/prerelease-second-2026-11-29/postgres-clean.log",
+      "sha256": "54dc7e4ad2117aa19bfdd32c0fa4ddf72bec04bdfaa5f43e52f6b892cd0c3d03",
+      "command": "SOURCE_TEST_DATABASE_URL='postgresql:///source_hardening_second_20261129?host=/tmp' GIT_CONFIG_COUNT=1 GIT_CONFIG_KEY_0=credential.helper GIT_CONFIG_VALUE_0='' GIT_TERMINAL_PROMPT=0 npm run test:postgres",
+      "counts": {
+        "tests": 36,
+        "pass": 36,
+        "fail": 0,
+        "cancelled": 0,
+        "skipped": 0,
+        "duration_ms": 297730.578215
+      },
+      "diskExhaustion": false
+    },
+    {
+      "file": "audit-results/prerelease-second-2026-11-29/postgres-final.log",
+      "sha256": "3e66c65ebf28eb83f3465dd563f276e352aaf865b1d19fe1ba5ce1800d236ae3",
+      "counts": {
+        "tests": 36,
+        "pass": 35,
+        "fail": 1,
+        "cancelled": 0,
+        "skipped": 0,
+        "duration_ms": 121099.433547
+      },
+      "diskExhaustion": true
+    },
+    {
+      "file": "audit-results/prerelease-second-2026-11-29/postgres.log",
+      "sha256": "2e541a595e0a7525727097c9dc617914e35e2fe8842d9380a9078284a243450a",
+      "counts": {
+        "tests": 36,
+        "pass": 35,
+        "fail": 1,
+        "cancelled": 0,
+        "skipped": 0,
+        "duration_ms": 103074.608252
+      },
+      "diskExhaustion": false
+    },
+    {
+      "file": "audit-results/prerelease-second-2026-11-29/queue-final-focused.log",
+      "sha256": "f7bc7c3b041ec67a51eee86303f32391abce081023a2a38888150f11f2eaf809",
+      "counts": {
+        "tests": 5,
+        "pass": 5,
+        "fail": 0,
+        "cancelled": 0,
+        "skipped": 0,
+        "duration_ms": 19604.915891
+      },
+      "diskExhaustion": false
+    },
+    {
+      "file": "audit-results/prerelease-second-2026-11-29/regressions-after.log",
+      "sha256": "824a699c6f067cbf5a2b1fc3fcdb3552b0eec9a573795d3151a8d8a2bc538399",
+      "counts": {
+        "tests": 10,
+        "pass": 10,
+        "fail": 0,
+        "cancelled": 0,
+        "skipped": 0,
+        "duration_ms": 12889.883243
+      },
+      "diskExhaustion": false
+    },
+    {
+      "file": "audit-results/prerelease-second-2026-11-29/regressions-before.log",
+      "sha256": "93c94410524ce6ebbcdad82d926a6287740d4c9594efb55e477bebce5faedcc3",
+      "counts": {
+        "tests": 8,
+        "pass": 0,
+        "fail": 8,
+        "cancelled": 0,
+        "skipped": 0,
+        "duration_ms": 15695.505283
+      },
+      "diskExhaustion": false
+    },
+    {
+      "file": "audit-results/prerelease-second-2026-11-29/telemetry-retry.log",
+      "sha256": "e7dc2694b7297f917d2cfa0fca2728004d0bf25dc837bd2404748f4cb2b3d8b2",
+      "command": "node --test tests/benchmark-telemetry.test.js",
+      "counts": {
+        "tests": 4,
+        "pass": 4,
+        "fail": 0,
+        "cancelled": 0,
+        "skipped": 0,
+        "duration_ms": 828.760931
+      },
+      "diskExhaustion": false
+    }
+  ],
+  "probeCommands": [
+    "node docs/audits/evidence/prerelease-second-2026-11-29/probe.mjs",
+    "node docs/audits/evidence/prerelease-second-2026-11-29/sqlite-async-probe.mjs"
+  ],
+  "probeSyntaxChecks": "node --check passed for both .mjs probes",
+  "cleanup": {
+    "database": "source_hardening_second_20261129",
+    "dropped": true,
+    "absenceQueryCount": 0,
+    "temporaryDirectoriesRemoved": 232,
+    "reclaimedMiB": 42.9,
+    "scope": "Only directories identified in task-owned test logs"
+  },
+  "limitations": [
+    "H2-08 SQLite async audit rollback remains open.",
+    "Docker daemon unavailable; container/browser gates not run.",
+    "CI Node 22/PostgreSQL 16 matrix not run locally.",
+    "Intermediate fixture mismatch, disk exhaustion and native timeout failures retained; see report.",
+    "No new production throughput or agent-capacity claims."
+  ]
+}

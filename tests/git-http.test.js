@@ -16,6 +16,8 @@
 
 import { test } from 'node:test';
 import { gzipSync } from 'node:zlib';
+import { EventEmitter } from 'node:events';
+import { PassThrough } from 'node:stream';
 import assert from 'node:assert';
 import { mkdtempSync, writeFileSync, readFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
@@ -295,6 +297,36 @@ test('Git CGI bounds split response headers independently of binary pack data', 
   }), /headers exceeded/);
   oversized.stdout.write(Buffer.alloc(33 * 1024, 0x61));
   await tooLarge;
+});
+
+test('Git CGI streaming preserves headers and binary body across separator splits', async () => {
+  const binary = Buffer.from([0, 255, 13, 10, 13, 10, 45]);
+  for (const separator of ['\n', '\r\n']) {
+    const head = Buffer.from(['Status: 201 Created', 'Content-Type: application/octet-stream', '', ''].join(separator));
+    const wire = Buffer.concat([head, binary]);
+    for (let split = head.length - separator.length * 2; split <= head.length + 1; split++) {
+      const child = new EventEmitter();
+      child.stdin = new PassThrough();
+      child.stdout = new PassThrough();
+      child.stderr = new PassThrough();
+      const events = [];
+      const result = gitHttpBackend({
+        projectRoot: '/fixture',
+        pathInfo: '/repo.git/info/refs',
+        spawnProcess: () => child,
+        stream: {
+          onHeaders: ({ status, headers }) => events.push({ status, headers }),
+          onBody: (chunk) => events.push(chunk),
+        },
+      });
+      child.stdout.write(wire.subarray(0, split));
+      child.stdout.write(wire.subarray(split));
+      child.emit('close', 0);
+      assert.deepStrictEqual(events[0], { status: 201, headers: { 'content-type': 'application/octet-stream' } });
+      assert.deepStrictEqual(Buffer.concat(events.slice(1)), binary);
+      assert.equal((await result).outputBytes, wire.length);
+    }
+  }
 });
 
 test('internal candidate refs cannot be modified by a Git push capability', async () => {

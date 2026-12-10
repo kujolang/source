@@ -1,0 +1,165 @@
+{
+  "node": "v26.12.1",
+  "method": "five warm samples; real pure functions; accessor counts measured separately from timings; same logical dependency closure in both orders",
+  "verification": [
+    {
+      "checks": 1,
+      "receipts": 1000,
+      "receiptVersionReads": 1000,
+      "samplesMs": [
+        37.68179500000002,
+        37.82318799999996,
+        34.11064699999997,
+        36.612544999999955,
+        35.87777599999998
+      ],
+      "medianMs": 36.612544999999955
+    },
+    {
+      "checks": 10,
+      "receipts": 1000,
+      "receiptVersionReads": 10000,
+      "samplesMs": [
+        276.224423,
+        278.69487000000004,
+        288.860054,
+        282.3766420000002,
+        282.71445600000015
+      ],
+      "medianMs": 282.3766420000002
+    },
+    {
+      "checks": 50,
+      "receipts": 1000,
+      "receiptVersionReads": 50000,
+      "samplesMs": [
+        1481.9713359999996,
+        1511.9586129999998,
+        1535.472565,
+        1532.9824499999995,
+        1524.1145749999996
+      ],
+      "medianMs": 1524.1145749999996
+    },
+    {
+      "checks": 100,
+      "receipts": 1000,
+      "receiptVersionReads": 100000,
+      "samplesMs": [
+        3151.130020999997,
+        4095.723590999998,
+        3497.0331670000014,
+        3704.6627640000006,
+        3485.4300460000013
+      ],
+      "medianMs": 3497.0331670000014
+    }
+  ],
+  "impact": [
+    {
+      "edges": 50,
+      "forward": {
+        "samplesMs": [
+          0.4887040000030538,
+          0.30084200000419514,
+          0.2819850000014412,
+          0.2868919999964419,
+          0.3050619999994524
+        ],
+        "medianMs": 0.30084200000419514,
+        "edgeTargetReads": 1325,
+        "selected": [
+          "pre",
+          "combined",
+          "optional"
+        ]
+      },
+      "reverse": {
+        "samplesMs": [
+          3.1337940000012168,
+          3.33514699999796,
+          3.842145000002347,
+          3.9458549999981187,
+          3.8915130000023055
+        ],
+        "medianMs": 3.842145000002347,
+        "edgeTargetReads": 22150,
+        "selected": [
+          "pre",
+          "combined",
+          "optional"
+        ]
+      }
+    },
+    {
+      "edges": 100,
+      "forward": {
+        "samplesMs": [
+          0.9419570000027306,
+          0.8727859999999055,
+          0.8612750000029337,
+          0.8514979999963543,
+          1.0821040000009816
+        ],
+        "medianMs": 0.8727859999999055,
+        "edgeTargetReads": 5150,
+        "selected": [
+          "pre",
+          "combined",
+          "optional"
+        ]
+      },
+      "reverse": {
+        "samplesMs": [
+          24.29215000000113,
+          26.458827000002202,
+          24.466128000000026,
+          23.742615000002843,
+          24.20212000000174
+        ],
+        "medianMs": 24.29215000000113,
+        "edgeTargetReads": 171800,
+        "selected": [
+          "pre",
+          "combined",
+          "optional"
+        ]
+      }
+    },
+    {
+      "edges": 200,
+      "forward": {
+        "samplesMs": [
+          3.1000570000032894,
+          3.025126000000455,
+          3.075706000003265,
+          3.141946999996435,
+          3.2489300000015646
+        ],
+        "medianMs": 3.1000570000032894,
+        "edgeTargetReads": 20300,
+        "selected": [
+          "pre",
+          "combined",
+          "optional"
+        ]
+      },
+      "reverse": {
+        "samplesMs": [
+          178.24083899999823,
+          177.8326870000019,
+          176.95738100000017,
+          177.3034009999974,
+          176.41607900000236
+        ],
+        "medianMs": 177.3034009999974,
+        "edgeTargetReads": 1353600,
+        "selected": [
+          "pre",
+          "combined",
+          "optional"
+        ]
+      }
+    }
+  ]
+}

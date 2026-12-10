@@ -1,58 +1,73 @@
 // Durable scheduling only. Execution belongs to a separately configured worker;
 // queue payloads never supply commands, environments, or producer identities.
 import { digest } from './integration-planner.js';
-import { verificationIdentity } from './verification.js';
+import { verificationIdentity, verificationIdentities } from './verification.js';
 
 export class VerificationDispatcher {
   constructor(source) { this.source = source; }
 
   async dispatch(input) {
-    return this.source._projectMutationAsync(input.orgId, input.projectId, () => this._dispatchLocked(input));
+    if (!this.source.store.getJobAsync || !this.source.store.lockJobLeaseAsync) throw new Error('verification dispatch requires PostgreSQL');
+    const prepared = await this.source.integration.prepareEvaluation(input);
+    return this.source._projectMutationAsync(input.orgId, input.projectId, () => this._dispatchLocked(input, prepared));
   }
 
   // Only call while holding the project mutation transaction. Replacement uses
   // the same transaction for old-job cancellation and new-job admission.
-  async _dispatchLocked(input) {
+  async _dispatchLocked(input, prepared = null) {
     const source = this.source;
     if (!source.store.getJobAsync || !source.store.lockJobLeaseAsync) throw new Error('verification dispatch requires PostgreSQL');
     const { orgId, projectId, repoId, candidateId } = input;
-    const { root, report, repo, planner } = await source.integration.load(input);
+    const loaded = await source.integration.load(input);
+    const { root, report, repo, planner } = loaded;
     if (await planner.git(['rev-parse', `refs/heads/${report.branch}`]) !== report.candidate.baseCommit) throw new Error('target changed; replan before dispatch');
-    const evaluation = await source.integration.evaluate(input, { forReuse: true });
+    const evaluation = prepared
+      ? await source.integration.evaluatePrepared(input, loaded, prepared, { forReuse: true })
+      : await source.integration.evaluateLoaded(input, loaded, { forReuse: true });
     const rel = `${root}/${candidateId}/dispatch.json`;
     const prior = await source.integration.read(rel);
-    const definitions = repo.integrationPolicy.checks;
-    const selected = new Set(evaluation.checks.map((check) => check.checkId));
+    const definitions = new Map(repo.integrationPolicy.checks.map(check => [check.id, check]));
+    const validityByCheck = new Map(evaluation.checks.map(check => [check.checkId, check]));
+    const priorByCheck = new Map();
+    for (const check of prior?.checks || []) {
+      if (!priorByCheck.has(check.checkId)) priorByCheck.set(check.checkId, check);
+    }
     const ordered = []; const visited = new Set();
     const visit = (id) => {
       if (visited.has(id)) return;
       visited.add(id);
-      const check = definitions.find((entry) => entry.id === id);
+      const check = definitions.get(id);
       for (const dependency of check.dependsOn || []) visit(dependency);
       ordered.push(check);
     };
-    for (const id of selected) visit(id);
+    for (const id of validityByCheck.keys()) visit(id);
+    const identities = verificationIdentities(report.candidate, repo.integrationPolicy, ordered.map(check => check.id));
     const checks = [];
+    const dispatchedByCheck = new Map();
+    const append = (check) => {
+      checks.push(check);
+      dispatchedByCheck.set(check.checkId, check);
+    };
     for (const check of ordered) {
-      const validity = evaluation.checks.find((entry) => entry.checkId === check.id);
-      const identity = verificationIdentity(report.candidate, repo.integrationPolicy, check.id);
-      const previous = prior?.checks.find((entry) => entry.checkId === check.id);
+      const validity = validityByCheck.get(check.id);
+      const identity = identities.get(check.id);
+      const previous = priorByCheck.get(check.id);
       const job = previous?.jobId ? await source.store.getJobAsync({ orgId, projectId, id: previous.jobId }) : null;
-      const dependencies = (check.dependsOn || []).map((id) => checks.find((entry) => entry.checkId === id));
+      const dependencies = (check.dependsOn || []).map((id) => dispatchedByCheck.get(id));
       const pending = dependencies.filter((entry) => entry.action !== 'reused').map((entry) => entry.jobId);
       const active = job && ['queued', 'leased'].includes(job.status);
       const same = previous?.identity === identity;
       // A receipt may already exist while its worker is still completing the
       // job. Keep that job alive: downstream jobs depend on its completion.
       if (active && same && pending.every((id) => job.dependsOn.includes(id))) {
-        checks.push({ checkId: check.id, identity, epoch: previous.epoch, jobId: job.id, action: 'coalesced', reason: 'equivalent verification is already queued or leased' });
+        append({ checkId: check.id, identity, epoch: previous.epoch, jobId: job.id, action: 'coalesced', reason: 'equivalent verification is already queued or leased' });
         continue;
       }
       if (validity?.satisfied && !pending.length) {
         // Existing work may race a newly available external receipt. Cancel it
         // under the same project lock used by queued broker writes.
         if (active) await source.jobs.cancel({ orgId, projectId, id: job.id, reason: 'exact deterministic evidence already available' });
-        checks.push({ checkId: check.id, identity, epoch: previous?.epoch || 0, action: 'reused', receiptId: validity.receiptId, reason: validity.reason });
+        append({ checkId: check.id, identity, epoch: previous?.epoch || 0, action: 'reused', receiptId: validity.receiptId, reason: validity.reason });
         continue;
       }
       if (active) await source.jobs.cancel({ orgId, projectId, id: job.id, reason: 'verification prerequisites superseded' });
@@ -62,7 +77,7 @@ export class VerificationDispatcher {
       const queued = await source.jobs.enqueue({ orgId, projectId, kind: 'integration.verify', payload,
         dedupeKey: `verification:${digest({ orgId, projectId, ...payload })}`,
         dependsOn: pending, priority: check.priority ?? (check.tier === 3 ? 50 : 0), maxAttempts: check.maxAttempts ?? 3, maxQueueDepth: 10000 });
-      checks.push({ checkId: check.id, identity, epoch, jobId: queued.id, action: 'scheduled', reason: pending.length ? 'prerequisite verification is being rerun' : validity?.reason || 'required prerequisite needs verification' });
+      append({ checkId: check.id, identity, epoch, jobId: queued.id, action: 'scheduled', reason: pending.length ? 'prerequisite verification is being rerun' : validity?.reason || 'required prerequisite needs verification' });
     }
     const result = { version: 1, candidateId, checks, plan: evaluation.plan, dispatchedAt: Date.now() };
     await source._asyncWrite(rel, result);

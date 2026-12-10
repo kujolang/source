@@ -1,5 +1,8 @@
 import { test } from 'node:test';
 import assert from 'node:assert';
+import http from 'node:http';
+import { once } from 'node:events';
+import { createHmac } from 'node:crypto';
 import { freshSource } from './helpers.js';
 import { startServer } from '../src/api.js';
 
@@ -47,9 +50,84 @@ test('artifact downloads have bounded admission and advertise their size', async
   }, { artifactConcurrency: 1, artifactQueue: 0 });
 });
 
+test('admission remains occupied while a disconnected handler finishes', { timeout: 5000 }, async (t) => {
+  const entered = Promise.withResolvers();
+  const unblock = Promise.withResolvers();
+  const src = {
+    store: {},
+    async checkHealthAsync() { entered.resolve(); await unblock.promise; },
+    async getInstanceAsync() { return { id: 'instance' }; },
+  };
+  const server = await startServer(src, { port: 0, requestConcurrency: 1, requestQueue: 0 });
+  t.after(() => { unblock.resolve(); server.closeAllConnections(); server.close(); });
+  const base = `http://127.0.0.1:${server.address().port}`;
+  const first = http.get(`${base}/readyz`);
+  first.on('error', () => {});
+  const [req, res] = await once(server, 'request');
+  assert.equal(req.url, '/readyz');
+  await entered.promise;
+  const disconnected = once(res, 'close');
+  first.destroy();
+  await disconnected;
+  assert.equal(server.requestSlots.active, 1);
+  const rejected = await fetch(`${base}/healthz`);
+  assert.equal(rejected.status, 503);
+  await rejected.text();
+  unblock.resolve();
+  await new Promise(setImmediate);
+  assert.equal(server.requestSlots.active, 0);
+});
+
+test('artifact admission lasts until the response drains or disconnects', { timeout: 5000 }, async (t) => {
+  const { src, org, project, agent } = freshSource();
+  const capability = src.capabilities.issue({
+    principalId: agent.id,
+    scope: { org: org.id, project: project.id },
+    allowed: ['read_context'],
+  });
+  src.getEvidenceAsync = async () => ({ artifactRef: { hash: 'artifact-1' } });
+  src.getArtifactAsync = async () => Buffer.alloc(16 * 1024 * 1024);
+  const server = await startServer(src, { port: 0, artifactConcurrency: 1, artifactQueue: 0 });
+  t.after(() => { server.closeAllConnections(); server.close(); });
+  const base = `http://127.0.0.1:${server.address().port}/api/v1/orgs/${org.id}/projects/${project.id}/evidence`;
+  const headers = auth(capability.credential);
+  const first = http.get(`${base}/E1/artifact`, { headers });
+  const [res] = await once(first, 'response');
+  t.after(() => res.destroy());
+  assert.equal(res.statusCode, 200);
+  const rejected = await fetch(`${base}/E2/artifact`, { headers });
+  assert.equal(rejected.status, 503);
+  await rejected.text();
+  res.destroy();
+});
+
 function auth(credential) {
   return { Authorization: `Bearer ${credential}` };
 }
+
+test('webhook signatures cover wire bytes and authenticated JSON must be valid UTF-8', async () => {
+  const { src, org, project } = freshSource();
+  const webhookSecret = 'local-webhook-test';
+  src.getWorkflowAsync = async () => ({ id: 'workflow' });
+  src.dispatchWorkflowAsync = async ({ payload }) => ({ payload });
+  await withServer(src, async (base) => {
+    const url = `${base}/api/v1/orgs/${org.id}/projects/${project.id}/workflows/workflow/webhook`;
+    const send = (body) => fetch(url, {
+      method: 'POST',
+      headers: {
+        'x-github-delivery': 'delivery-1',
+        'x-hub-signature-256': 'sha256=' + createHmac('sha256', webhookSecret).update(body).digest('hex'),
+      },
+      body,
+    });
+    const valid = await send(Buffer.from('{"message":"café"}'));
+    assert.equal(valid.status, 202);
+    assert.deepEqual(await valid.json(), { payload: { message: 'café' } });
+    const invalid = await send(Buffer.concat([Buffer.from('{"message":"'), Buffer.from([0xff]), Buffer.from('"}')]));
+    assert.equal(invalid.status, 400);
+    assert.deepEqual(await invalid.json(), { error: 'invalid JSON body' });
+  }, { webhookSecret });
+});
 
 test('discovery endpoint returns a compact machine manifest', async () => {
   const { src } = freshSource();

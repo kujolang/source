@@ -63,6 +63,31 @@ export class IntegrationPlanner {
     }
   }
 
+  async ancestryIndex(proposals) {
+    const heads = [...new Set(proposals.map((p) => p.headCommit))];
+    try {
+      const graph = await this.git(['rev-list', '--topo-order', '--parents', ...heads]);
+      const frontier = new Map(heads.map((head, index) => [head, 1n << BigInt(index)]));
+      const wanted = new Set(proposals.flatMap((p) => [p.headCommit, p.baseCommit]));
+      const ancestors = new Map();
+      for (const line of graph.split('\n')) {
+        const [commit, ...parents] = line.split(' ');
+        if (![commit, ...parents].every((value) => oid.test(value))) throw new Error('invalid ancestry graph');
+        const mask = frontier.get(commit) || 0n;
+        if (wanted.has(commit)) ancestors.set(commit, mask);
+        frontier.delete(commit);
+        for (const parent of parents) frontier.set(parent, (frontier.get(parent) || 0n) | mask);
+      }
+      const bits = new Map(heads.map((head, index) => [head, 1n << BigInt(index)]));
+      return (base, head) => Boolean((ancestors.get(base) || 0n) & bits.get(head));
+    } catch (error) {
+      if (error.killed && error.code !== 'ERR_CHILD_PROCESS_STDIO_MAXBUFFER' && error.code !== 'ENOBUFS') throw error;
+      // Preserve per-proposal missing-object diagnostics and support histories
+      // larger than the bounded batch output through the established fallback.
+      return null;
+    }
+  }
+
   async changes(base, head) {
     // -z handles spaces, tabs and newlines without confusing conflict grouping.
     const raw = await this.git(['diff', '--name-status', '-z', '--find-renames', base, head]);
@@ -117,22 +142,31 @@ export class IntegrationPlanner {
     if (!Array.isArray(proposals) || !proposals.length || proposals.length > this.maxProposals) throw new Error('invalid proposal batch size');
     if (!Array.isArray(exclusivePaths) || !exclusivePaths.every((p) => typeof p === 'string' && p.length)) throw new Error('invalid exclusive paths');
     if (!Array.isArray(dependencyGroups) || !dependencyGroups.every((group) => Array.isArray(group) && group.every((p) => typeof p === 'string' && p.length))) throw new Error('invalid dependency groups');
-    await this.git(['cat-file', '-e', `${baseCommit}^{commit}`]);
+    const inspectedCommits = new Set();
+    const inspectCommit = async (commit) => {
+      if (inspectedCommits.has(commit)) return;
+      await this.git(['cat-file', '-e', `${commit}^{commit}`]);
+      inspectedCommits.add(commit);
+    };
+    await inspectCommit(baseCommit);
     const byId = new Map();
     for (const proposal of proposals) {
       if (!idPattern.test(proposal.id) || byId.has(proposal.id) || !oid.test(proposal.headCommit) || !oid.test(proposal.baseCommit)) throw new Error('invalid or duplicate proposal identity');
       if (proposal.dependsOn && (!Array.isArray(proposal.dependsOn) || !proposal.dependsOn.every((id) => idPattern.test(id)))) throw new Error('invalid proposal dependencies');
       byId.set(proposal.id, { ...proposal, dependsOn: [...new Set(proposal.dependsOn || [])].sort() });
     }
-    const independent = await this.independentHeads([...byId.values()]);
+    const ancestry = await this.ancestryIndex([...byId.values()]);
+    const ancestor = ancestry || ((base, head) => this.ancestor(base, head));
+    const independent = ancestry ? new Set() : await this.independentHeads([...byId.values()]);
+    let baseTimestamp;
     const rejected = [];
     const eligible = new Map();
     for (const proposal of [...byId.values()].sort((a, b) => a.id.localeCompare(b.id, 'en'))) {
       try {
-        await this.git(['cat-file', '-e', `${proposal.headCommit}^{commit}`]);
-        await this.git(['cat-file', '-e', `${proposal.baseCommit}^{commit}`]);
+        await inspectCommit(proposal.headCommit);
+        await inspectCommit(proposal.baseCommit);
         if (['rejected', 'revision_requested'].includes(proposal.decisionState)) throw new Error('proposal is not eligible for integration');
-        if (proposal.headCommit === proposal.baseCommit || !await this.ancestor(proposal.baseCommit, proposal.headCommit)) throw new Error('invalid proposal history');
+        if (proposal.headCommit === proposal.baseCommit || !await ancestor(proposal.baseCommit, proposal.headCommit)) throw new Error('invalid proposal history');
         if (proposal.baseCommit !== baseCommit) {
           const parent = [...byId.values()].find((p) => p.id !== proposal.id && p.headCommit === proposal.baseCommit);
           if (!parent) throw new Error('stale proposal base; rebase against the current target or include its dependency');
@@ -140,7 +174,7 @@ export class IntegrationPlanner {
         }
         // An included proposal's head in this history is an inferred dependency.
         for (const other of byId.values()) {
-          if (other.id !== proposal.id && other.headCommit !== proposal.headCommit && !independent.has(other.headCommit) && await this.ancestor(other.headCommit, proposal.headCommit)) {
+          if (other.id !== proposal.id && other.headCommit !== proposal.headCommit && !independent.has(other.headCommit) && await ancestor(other.headCommit, proposal.headCommit)) {
             if (!proposal.dependsOn.includes(other.id)) proposal.dependsOn.push(other.id);
           }
         }
@@ -154,25 +188,35 @@ export class IntegrationPlanner {
     }
     let current = baseCommit;
     const accepted = [];
+    const footprints = new Map();
     const conflicts = [];
     const risks = [];
     while (eligible.size) {
-      const ready = [...eligible.values()].find((p) => p.dependsOn.every((id) => accepted.some((a) => a.id === id)));
+      const ready = [...eligible.values()].find((p) => p.dependsOn.every((id) => footprints.has(id)));
       if (!ready) {
         for (const p of eligible.values()) rejected.push({ id: p.id, reason: 'dependency missing, rejected, conflicting, or cyclic', dependencies: p.dependsOn });
         break;
       }
       eligible.delete(ready.id);
       const paths = ready.files.flatMap((f) => [f.from, f.to]);
-      const exclusive = accepted.find((p) => exclusivePaths.some((prefix) => paths.some((f) => f.startsWith(prefix)) && p.files.some((f) => f.from.startsWith(prefix) || f.to.startsWith(prefix))));
+      const uniquePaths = new Set(paths);
+      const touches = (prefix) => {
+        for (const file of uniquePaths) if (file.startsWith(prefix)) return true;
+        return false;
+      };
+      const exclusiveDomains = new Set(exclusivePaths.filter(touches));
+      const exclusive = accepted.find((p) => exclusivePaths.some((prefix) =>
+        exclusiveDomains.has(prefix) && footprints.get(p.id).exclusiveDomains.has(prefix)));
       if (exclusive) {
         conflicts.push({ id: ready.id, with: exclusive.id, kind: 'exclusive-artifact-domain', paths });
         continue;
       }
+      const groups = dependencyGroups.map((group) => group.some(touches));
       for (const previous of accepted) {
-        const previousPaths = previous.files.flatMap((f) => [f.from, f.to]);
-        const overlap = [...new Set(paths.filter((p) => previousPaths.includes(p)))];
-        const shared = dependencyGroups.filter((group) => group.some((prefix) => paths.some((p) => p.startsWith(prefix))) && group.some((prefix) => previousPaths.some((p) => p.startsWith(prefix))));
+        const footprint = footprints.get(previous.id);
+        const overlap = [];
+        for (const file of uniquePaths) if (footprint.paths.has(file)) overlap.push(file);
+        const shared = dependencyGroups.filter((_, index) => groups[index] && footprint.groups[index]);
         if (overlap.length || shared.length) risks.push({ proposals: [previous.id, ready.id], overlap, sharedDependencyGroups: shared, required: 'combined integration verification' });
       }
       let tree;
@@ -185,7 +229,9 @@ export class IntegrationPlanner {
       }
       if (!oid.test(tree)) throw new Error('Git returned an invalid candidate tree');
       accepted.push(ready);
-      const timestamp = Number(await this.git(['show', '-s', '--format=%ct', baseCommit])) + accepted.length;
+      footprints.set(ready.id, { paths: uniquePaths, exclusiveDomains, groups });
+      baseTimestamp ??= Number(await this.git(['show', '-s', '--format=%ct', baseCommit]));
+      const timestamp = baseTimestamp + accepted.length;
       const message = canonicalJson({ version: 1, baseCommit, proposals: accepted.map(({ id, baseCommit, headCommit, dependsOn }) => ({ id, baseCommit, headCommit, dependsOn })) });
       current = await this.git(['commit-tree', tree, '-p', current, '-p', ready.headCommit, '-m', message], {
         GIT_AUTHOR_NAME: 'Source Integration', GIT_AUTHOR_EMAIL: 'integration@source.invalid',

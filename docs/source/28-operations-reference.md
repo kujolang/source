@@ -22,7 +22,11 @@ responses are streamed with HTTP backpressure so
 large clones, fetches, and known-length pushes do not require a full
 packfile-sized buffer per request. Override these through
 `startServer`/`createServer` options for a
-deployment sized to its CPU, memory, and Git workload. For exposed, multi-process deployments, use Postgres with writer fencing.
+deployment sized to its CPU, memory, and Git workload. Body/response byte limits,
+job payload/queue/fanout limits, connection count and Git timeout must be positive
+safe integers. Invalid settings fail at server creation rather than disabling a
+limit. Artifact, secret-lease and direct PostgreSQL queue-depth bounds reject
+nonfinite values. The direct queue API still accepts null for an uncapped quota. For exposed, multi-process deployments, use Postgres with writer fencing.
 JSON and SQLite are local backends. Postgres uses a bounded pool (32 connections by
 default), a bounded database admission queue (eight waiters per connection by
 default), a 10-second connection timeout, a 30-second idle timeout, and a
@@ -72,7 +76,14 @@ during workflow fan-out. Batch requests are rate-limited by item count, so
 batching cannot bypass per-agent admission policy.
 Clients should send an `Idempotency-Key` on retriable single or batch enqueue
 requests; Source hashes that scoped key into the durable job dedupe key so
-agent retries do not create duplicate work.
+agent retries do not create duplicate work. Reusing a key with a different job
+kind, payload, organization/project/work scope, attempts limit, priority or
+prerequisite set now returns HTTP `409` (`JOB_KEY_CONFLICT` for direct store
+callers). Batch conflicts roll back the entire batch, including concurrent
+conflicts. A valid replay returns the persisted job's scheduling metadata; it
+does not reschedule work. Omitted keys remain supported. Explicit client
+`dedupeKey` values must be nonempty strings within the existing request-body
+budget; their full value is hashed. Internal store keys allow240 characters. Keys are never coerced or truncated.
 
 Postgres-backed workers can claim deferred jobs through `src/job-queue.js`.
 Claims use row locking with `SKIP LOCKED` and a bounded per-project burst (8 by
@@ -83,12 +94,26 @@ retried with bounded attempts. This is the worker-plane seam
 for batch workflows that should not run inside request handlers.
 Workers back off and report transient queue/database failures instead of
 terminating, while leases allow abandoned jobs to be recovered by another
-worker. Idle polls and outage backoff include bounded jitter, preventing a
+worker. PostgreSQL notifications wake idle workers on committed enqueues. Polling
+remains active if the notification connection is unavailable, and idle waits
+are cancelled during shutdown. Idle polls and outage backoff include bounded jitter, preventing a
 large worker fleet from synchronizing claim storms. Shutdown drains for 30 seconds by default; a hung handler then leaves
 its lease to expire so another worker can recover the job. Handlers also have a
 15-minute execution timeout by default and receive an `AbortSignal`; tune it
 with `--worker-handler-timeout-ms`. The jitter range is configurable with
 `--worker-jitter-ratio` (default `0.2`, capped at `1`).
+
+Worker capacity refills as individual jobs finish; a slow peer does not hold
+finished slots idle. Claims remain serialized, request only free slots, and retain
+the queue's per-project burst policy. Shutdown stops new claim cycles and drains
+already claimed work, including claims that were in flight when stop began.
+
+Library numeric settings must be finite numbers or nonempty numeric strings.
+Malformed/nonfinite values throw before execution; finite values retain existing
+integer truncation and bounds. For direct `SourceWorker` callers, zero handler
+timeout disables that timeout, zero shutdown timeout waits for an unlimited drain,
+and zero retry delay/jitter remain supported. CLI numeric fallback behavior is
+unchanged. `stop({ timeoutMs })` also rejects malformed/nonfinite values.
 
 Workers register handlers by job kind and can run as separate processes:
 
@@ -219,3 +244,12 @@ existing deployment requirement for database fencing and Git compare-and-swap.
 
 Repository file responses preserve leading and trailing UTF-8 whitespace from
 Git; callers that need normalized text must explicitly normalize it themselves.
+
+Project visibility changes hydrate and write repository metadata in batches of
+at most 1,000 records (32 concurrent fallback operations), preserving all
+repositories. PostgreSQL organization, project, principal and workflow creation
+commits the record changes and audit together; ID allocation may still leave
+gaps after failure. Human creation hashes passwords asynchronously without
+changing their salt, scrypt parameters or stored format. These rollback guarantees
+require a backend with `transactionAsync`; see the SQLite limitations above in
+[the SQLite guide](20-sqlite-store.md).

@@ -166,3 +166,42 @@ allowed actions or TTL; it receives the bounded default human session grant. Hig
 authority actions such as policy modification and release publication remain
 operator-issued capabilities. Passwords are stored as salted `scrypt` hashes and
 are never returned in principal responses.
+
+## Browser mutation and attribution boundaries
+
+Login, logout, and unsafe requests carrying `source_session` reject foreign or opaque
+`Origin` headers and `Sec-Fetch-Site: cross-site`, including same-site sibling
+hosts with a different Origin. Same-origin forms continue to work. Non-browser
+clients omitting both browser headers remain supported; bearer-only clients
+are not treated as ambient cookie authentication.
+
+HTTPS responses set and clear session cookies with `Secure`, in addition to
+`HttpOnly` and `SameSite=Lax`. Direct TLS is detected from the socket. TLS proxies
+must preserve the public Host, overwrite forwarded headers, and enable the
+existing `trustProxy` option; only then is `X-Forwarded-Proto: https` trusted.
+Local HTTP development remains supported. Session routes and credential-bearing
+responses use `Cache-Control: no-store`.
+
+A supplied HTTP change `sessionId` must be a nonempty identifier of 1–240 ASCII
+letters, digits, underscores or hyphens. It must resolve inside the request's
+project, belong to its work item, and belong to the authenticated submitting
+principal. Invalid, missing-record or foreign sessions fail before work state,
+change IDs or session records are mutated. Omitting the optional session still
+works; inventing a nonexistent session over HTTP no longer does. Trusted
+in-process callers retain legacy unresolved session references; they do not
+write to any session record. The HTTP boundary supplies a separate trusted
+`authenticatedPrincipalId`, never a reviewer ID from request data.
+
+Evidence submitted through HTTP records the authenticated capability principal
+as `producer`; a body-supplied producer cannot impersonate a verifier. Trusted
+in-process importers retain the service API for recording their actual evidence
+producer. Producer attribution alone does not prove a test passed: exact
+candidate verification still requires its separate authorized receipt workflow.
+
+The `start_session` action deliberately delegates the standard work-scoped
+agent actions. Newly issued HTTP session grants now inherit explicit parent
+denials and expire no later than the parent's absolute expiry (and no later
+than the usual four-hour maximum). This preserves bootstrap credentials that
+allow only claim/start, while preventing explicit restrictions being discarded.
+On transactional stores, starting a session and issuing its grant commit together.
+Existing issued grants keep their original restrictions and can be revoked individually.

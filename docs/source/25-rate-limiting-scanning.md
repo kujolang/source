@@ -46,7 +46,9 @@ Integration points:
 - `Source.scanChangeSecrets({ orgId, projectId, changeId })` scans the diff of
   every repository in a Change and returns findings.
 - `submitContribution` runs the scan automatically and, when findings exist,
-  attaches a `security` Evidence (validity `invalid`) to the Change.
+  attaches a `security` Evidence (validity `invalid`) to the Change. Git reads
+  finish before submission creates lifecycle records. Diff failures return an
+  error. An omitted base compares the head against an empty tree.
 - `GET /api/v1/orgs/{org}/projects/{project}/changes/{changeId}/scan` exposes
   the scan over the machine interface.
 - `source change scan-secrets --change <id>` exposes it over the CLI.
@@ -72,3 +74,15 @@ Integration points:
 - `12-threat-model.md` — T13 (credential leakage) and T23 (denial of service).
 - `18-source-submit.md` — the contribution flow that is now rate-limited and
   scanned.
+
+## Admission under saturation
+
+The in-memory limiter maintains one expiry-index entry per active bucket. A new
+key at capacity checks the earliest expiry instead of scanning every client.
+Different route windows retain their fixed-window semantics. The index never
+grows beyond the configured bucket count, and `reset()` clears both structures.
+
+`maxKeys` and `windowMs` must be positive safe integers; `limit` must be a
+nonnegative safe integer (zero denies requests). Costs must be finite and retain
+the existing clamp to 1–1,000. Invalid route settings fail at server creation, and
+the limiter validates requests before delegating to a storage backend.

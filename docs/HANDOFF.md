@@ -1,5 +1,53 @@
 # Source platform handoff — 2026-11-10
 
+## Performance fixes — 2026-11-29
+
+The user authorized all eleven PERF-01–11 fixes. Implementation now covers bounded work-list hydration, receipt/impact algorithms, batched Git ancestry and metadata, indexed database pages and queue claims, shorter assembly/acceptance/dispatch lock scope, native artifact queries, streaming exports and nonblocking/indexed capability lookup. [Fix report, measurements, compatibility notes and verification receipt](audits/repository-performance-fixes-2026-11-29.md). The review-only checkpoint below is historical. Broader capacity work remains paused.
+
+## Performance review checkpoint — 2026-11-29
+
+Review at `df7d66a` confirms 11 open findings, including a default work-list bulk-limit failure, repeated receipt hashing, order-sensitive impact traversal, ancestry subprocess amplification, backlog-wide queue claims, metadata reads, long lock scope and export buffering. No implementation fixes in this pass. Installed baseline: 389 pass / 39 skip / zero fail; lint passes. [Prioritized report, measurements and next steps](audits/repository-performance-2026-11-29.md). This checkpoint follows the November 21 fixes; older checkpoints below are historical. Wider capacity remains paused.
+
+## Artifact-read measurement and fix — 2026-11-12
+
+H12-4 measured and resolved for duplicate content-addressed logs (`57032c6`).
+Per-evaluation hash deduplication preserves fresh cross-call integrity checks and
+checks every distinct historical artifact. Paired local JSON-store benchmark:
+32 receipts sharing 1 MiB log, 32 reads → 1; median 198.135ms → 90.248ms
+(54.45% reduction). Unique/single controls changed only 1.49–3.12%; not a
+production latency claim. Full suite 376 pass/37 skip and live integration
+25 pass, zero failures; lint pass. [Method, raw data and handoff](validation/benchmarks/artifact-reads/README.md).
+Older H12-4-unmeasured checkpoints below are historical. Wider capacity remains paused.
+
+## Hardening fixes complete — 2026-11-12
+
+User-authorized fixes H12-1–3 are implemented: worker free-slot refill and finite
+configuration validation (`61219eb`), mandatory non-skipping live CI gate
+(`824c68b`). Final full suite 374 pass/37 skip, live integration 25 pass,
+PostgreSQL 23 pass, Cloudflare 6 pass, lint pass; zero failures.
+See [fix receipt](audits/repository-hardening-fixes-2026-11-12.md).
+The review checkpoint below is historical; its three confirmed issues are fixed.
+H12-4 remains unmeasured; broader capacity work remains paused.
+
+## Hardening review checkpoint — 2026-11-12
+
+Review-only pass at `34b11f6` found worker batch-barrier underutilization, missing live integration suites in CI, and nonfinite worker constructor settings; artifact verification read amplification needs measurement. Implementation unchanged. Full suite: 371 pass / 37 skip / zero fail; focused PostgreSQL checks: 25 pass; OCI semantic tests unavailable. See [report and reproducible probes](audits/repository-hardening-2026-11-12.md) before implementing fixes. Wider capacity campaign remains paused.
+
+## Matched workflow timing checkpoint — 2026-11-11
+
+The user authorized a bounded 100-contributor serial comparison, without video edits. Both fresh runs passed: serial full workflows 696.281s, concurrent combined workflow 126.034s, **5.52× faster / 81.9% less elapsed time**. All contributions were retained and final Git trees matched. This is one local scripted-fixture pair measuring concurrency plus batching, not LLM productivity. Implementation `e1800a1`; six benchmark tests and lint passed. Owned disposable database was dropped after completion. [Raw evidence, methodology and handoff](validation/benchmarks/serial-comparison/README.md). The wider capacity campaign remains paused.
+
+## Video checkpoint — 2026-11-11
+
+The user separately requested a real-time recording of 100 contributors changing
+the same files for a HyperFrames release film. That bounded recording is complete:
+one shared-file run passed through exact verification/promotion and tree equality;
+the first heavier-recording attempt failed and remains preserved. See the
+[video handoff](videos/source-100-agents/README.md) for artifacts, reproducibility,
+voice provenance and limitations. Benchmark extension: `08b20ee`. Source v0.2.0
+was previously published at `e1230df`; the video does not change that tag.
+The full platform mission and wider capacity campaign remain paused.
+
 ## User direction and current state
 
 The user asked to pause this work, avoid spending more time on 100/250/1000-agent

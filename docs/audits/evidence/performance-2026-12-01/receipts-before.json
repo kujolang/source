@@ -1,0 +1,208 @@
+{
+  "node": "v26.12.1",
+  "trials": [
+    {
+      "ms": 867.7542240000002,
+      "receiptSortComparisons": 119949,
+      "result": {
+        "ok": false,
+        "checks": [
+          {
+            "checkId": "check",
+            "satisfied": false,
+            "reason": "latest execution fail",
+            "receiptId": "46bb9048b666ab51ce8a4a82cf13242ffbc7ad5fe80216d4598fc50c6dca6469"
+          }
+        ],
+        "plan": {
+          "version": 1,
+          "conservative": true,
+          "reason": "impact information absent or incomplete",
+          "paths": [],
+          "checks": [
+            {
+              "id": "check",
+              "tier": 2,
+              "reason": "impact information absent or incomplete"
+            }
+          ],
+          "omitted": []
+        }
+      }
+    },
+    {
+      "ms": 442.3323049999999,
+      "receiptSortComparisons": 119949,
+      "result": {
+        "ok": false,
+        "checks": [
+          {
+            "checkId": "check",
+            "satisfied": false,
+            "reason": "latest execution fail",
+            "receiptId": "46bb9048b666ab51ce8a4a82cf13242ffbc7ad5fe80216d4598fc50c6dca6469"
+          }
+        ],
+        "plan": {
+          "version": 1,
+          "conservative": true,
+          "reason": "impact information absent or incomplete",
+          "paths": [],
+          "checks": [
+            {
+              "id": "check",
+              "tier": 2,
+              "reason": "impact information absent or incomplete"
+            }
+          ],
+          "omitted": []
+        }
+      }
+    },
+    {
+      "ms": 303.66225600000007,
+      "receiptSortComparisons": 119949,
+      "result": {
+        "ok": false,
+        "checks": [
+          {
+            "checkId": "check",
+            "satisfied": false,
+            "reason": "latest execution fail",
+            "receiptId": "46bb9048b666ab51ce8a4a82cf13242ffbc7ad5fe80216d4598fc50c6dca6469"
+          }
+        ],
+        "plan": {
+          "version": 1,
+          "conservative": true,
+          "reason": "impact information absent or incomplete",
+          "paths": [],
+          "checks": [
+            {
+              "id": "check",
+              "tier": 2,
+              "reason": "impact information absent or incomplete"
+            }
+          ],
+          "omitted": []
+        }
+      }
+    },
+    {
+      "ms": 389.21662000000015,
+      "receiptSortComparisons": 119949,
+      "result": {
+        "ok": false,
+        "checks": [
+          {
+            "checkId": "check",
+            "satisfied": false,
+            "reason": "latest execution fail",
+            "receiptId": "46bb9048b666ab51ce8a4a82cf13242ffbc7ad5fe80216d4598fc50c6dca6469"
+          }
+        ],
+        "plan": {
+          "version": 1,
+          "conservative": true,
+          "reason": "impact information absent or incomplete",
+          "paths": [],
+          "checks": [
+            {
+              "id": "check",
+              "tier": 2,
+              "reason": "impact information absent or incomplete"
+            }
+          ],
+          "omitted": []
+        }
+      }
+    },
+    {
+      "ms": 271.74159499999996,
+      "receiptSortComparisons": 119949,
+      "result": {
+        "ok": false,
+        "checks": [
+          {
+            "checkId": "check",
+            "satisfied": false,
+            "reason": "latest execution fail",
+            "receiptId": "46bb9048b666ab51ce8a4a82cf13242ffbc7ad5fe80216d4598fc50c6dca6469"
+          }
+        ],
+        "plan": {
+          "version": 1,
+          "conservative": true,
+          "reason": "impact information absent or incomplete",
+          "paths": [],
+          "checks": [
+            {
+              "id": "check",
+              "tier": 2,
+              "reason": "impact information absent or incomplete"
+            }
+          ],
+          "omitted": []
+        }
+      }
+    },
+    {
+      "ms": 384.1785480000003,
+      "receiptSortComparisons": 119949,
+      "result": {
+        "ok": false,
+        "checks": [
+          {
+            "checkId": "check",
+            "satisfied": false,
+            "reason": "latest execution fail",
+            "receiptId": "46bb9048b666ab51ce8a4a82cf13242ffbc7ad5fe80216d4598fc50c6dca6469"
+          }
+        ],
+        "plan": {
+          "version": 1,
+          "conservative": true,
+          "reason": "impact information absent or incomplete",
+          "paths": [],
+          "checks": [
+            {
+              "id": "check",
+              "tier": 2,
+              "reason": "impact information absent or incomplete"
+            }
+          ],
+          "omitted": []
+        }
+      }
+    },
+    {
+      "ms": 382.52843399999983,
+      "receiptSortComparisons": 119949,
+      "result": {
+        "ok": false,
+        "checks": [
+          {
+            "checkId": "check",
+            "satisfied": false,
+            "reason": "latest execution fail",
+            "receiptId": "46bb9048b666ab51ce8a4a82cf13242ffbc7ad5fe80216d4598fc50c6dca6469"
+          }
+        ],
+        "plan": {
+          "version": 1,
+          "conservative": true,
+          "reason": "impact information absent or incomplete",
+          "paths": [],
+          "checks": [
+            {
+              "id": "check",
+              "tier": 2,
+              "reason": "impact information absent or incomplete"
+            }
+          ],
+          "omitted": []
+        }
+      }
+    }
+  ]
+}

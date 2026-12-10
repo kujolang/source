@@ -1,0 +1,24 @@
+{
+  "evaluate": {
+    "jsonReads": 22,
+    "receiptReads": 16,
+    "proposalReads": 1,
+    "gitSubprocesses": 2
+  },
+  "status": {
+    "jsonReads": 29,
+    "receiptReads": 16,
+    "proposalReads": 1,
+    "gitSubprocesses": 4
+  },
+  "accept": {
+    "jsonReads": 30,
+    "receiptReads": 16,
+    "proposalReads": 2,
+    "gitSubprocesses": 4
+  },
+  "lock": {
+    "sameProjectMutationBlockedDuringAssembly": true,
+    "otherProjectProceeds": true
+  }
+}

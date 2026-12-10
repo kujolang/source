@@ -112,7 +112,9 @@ export function gitHttpBackend({
     let outputBytes = 0;
     let stderrBytes = 0;
     let onInputData;
-    let headerBuffer = Buffer.alloc(0);
+    let headerChunks = [];
+    let headerBytes = 0;
+    let headerTail = Buffer.alloc(0);
     let response = null;
     let settled = false;
     let inputBytes = 0;
@@ -174,18 +176,27 @@ export function gitHttpBackend({
           emitBody(chunk);
           return;
         }
-        const combined = headerBuffer.length ? Buffer.concat([headerBuffer, chunk]) : chunk;
-        const boundary = headerBoundary(combined.subarray(0, maxHeaderBytes + 4));
+        // Scan only the bytes still eligible to form the header. At most the
+        // last three previous bytes can be needed for a split separator.
+        const prefix = chunk.subarray(0, maxHeaderBytes + 4 - headerBytes);
+        const scan = headerTail.length ? Buffer.concat([headerTail, prefix]) : prefix;
+        const boundary = headerBoundary(scan);
         if (!boundary) {
-          if (combined.length >= maxHeaderBytes + 4) throw new Error('Git CGI headers exceeded configured output limit');
-          headerBuffer = combined;
+          headerBytes += prefix.length;
+          if (headerBytes >= maxHeaderBytes + 4) throw new Error('Git CGI headers exceeded configured output limit');
+          headerChunks.push(prefix);
+          headerTail = scan.subarray(-3);
           return;
         }
-        if (boundary.end > maxHeaderBytes) throw new Error('Git CGI headers exceeded configured output limit');
-        response = parseCgiHeaders(combined.subarray(0, boundary.end));
+        const end = headerBytes - headerTail.length + boundary.end;
+        if (end > maxHeaderBytes) throw new Error('Git CGI headers exceeded configured output limit');
+        const bodyOffset = boundary.body - headerTail.length;
+        headerChunks.push(prefix.subarray(0, bodyOffset));
+        response = parseCgiHeaders(Buffer.concat(headerChunks).subarray(0, end));
+        headerChunks = [];
+        headerTail = Buffer.alloc(0);
         stream?.onHeaders?.(response);
-        headerBuffer = Buffer.alloc(0);
-        emitBody(combined.subarray(boundary.body));
+        emitBody(chunk.subarray(bodyOffset));
       } catch (error) {
         fail(error);
       }

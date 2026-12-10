@@ -1,0 +1,10 @@
+{
+  "before": {
+    "error": "DB_ADMISSION_EXHAUSTED",
+    "rejected": 743
+  },
+  "after": {
+    "cards": 1000,
+    "rejected": 0
+  }
+}

@@ -1,3 +1,4 @@
+import { IntegrationPlanner } from '../src/integration-planner.js';
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import { execFileSync, execFile } from 'node:child_process';
@@ -232,4 +233,74 @@ test('tool gate parses original artifacts; context-only checks and contradictory
   assert.equal((await f.src.integration.evaluate(item.input)).ok, false);
   f.policy.checks[0].adapter = 'casefile';
   await assert.rejects(() => f.src.integration.configure({ ...f.scope, policy: f.policy }), /context-only/);
+});
+
+for (const mode of ['async', 'sync']) test(`evaluation reads each distinct artifact once without caching across calls (${mode})`, async t => {
+  const f = await setup(t); const item = await f.propose(`artifact-${mode}`);
+  const start = Date.now() - 1000;
+  const receipts = [];
+  for (let i = 0; i < 3; i++) {
+    receipts.push(await f.src.integration.record({ ...item.input, principalId: f.service.id, checkId: 'integration',
+      execution: { ...f.execution(item.report), startedAt: start + i, finishedAt: start + i + 10 },
+      output: i < 2 ? 'repeated log' : 'distinct historical log' }));
+  }
+  const store = f.src.store;
+  const original = store.getArtifact.bind(store);
+  let reads = 0, corrupt = null, missing = null;
+  const read = hash => { reads++; return hash === corrupt ? Buffer.from('tampered') : hash === missing ? null : original(hash); };
+  store.getArtifact = read;
+  store.getArtifactAsync = mode === 'async' ? async hash => read(hash) : undefined;
+  const first = await f.src.integration.evaluate(item.input);
+  assert.equal(first.ok, true);
+  assert.equal(reads, 2, 'shared bytes read once, distinct bytes still checked');
+  reads = 0;
+  assert.deepEqual(await f.src.integration.evaluate(item.input), first);
+  assert.equal(reads, 2, 'fresh integrity reads on every evaluation');
+  corrupt = receipts[0].artifactRef.hash;
+  await assert.rejects(f.src.integration.evaluate(item.input), /integrity mismatch/);
+  corrupt = null; missing = receipts[0].artifactRef.hash;
+  await assert.rejects(f.src.integration.evaluate(item.input), /artifact missing/);
+  missing = null;
+  // Even receipts omitted by dispatch selection retain their integrity checks.
+  await f.src._asyncWrite(`${f.src.integration.scope(item.input)}/${item.input.candidateId}/dispatch.json`, {
+    checks: [{ checkId: 'integration', action: 'scheduled', jobId: 'new-job', epoch: 9 }],
+  });
+  corrupt = receipts[2].artifactRef.hash;
+  await assert.rejects(f.src.integration.evaluate(item.input), /integrity mismatch/);
+});
+
+
+test('assembly releases project lock and rejects changes made while computing', async t => {
+  const f = await setup(t); const item = await f.propose('snapshot-race');
+  const original = IntegrationPlanner.prototype.assemble;
+  let entered, release;
+  const reached = new Promise(resolve => { entered = resolve; });
+  const gate = new Promise(resolve => { release = resolve; });
+  IntegrationPlanner.prototype.assemble = async function(...args) { entered(); await gate; return original.apply(this, args); };
+  try {
+    const pending = f.src.planIntegrationAsync({ ...f.scope, changeIds: [item.change.id] });
+    const rejected = assert.rejects(pending, /inputs changed during assembly/);
+    await reached;
+    await f.src._projectMutationAsync(f.org.id, f.project.id, async () => {
+      const change = await f.src.getChangeAsync(f.org.id, f.project.id, item.change.id);
+      change.decisionState = 'rejected';
+      await f.src._asyncWrite(`${f.src._projectRel(f.org.id, f.project.id)}/changes/${change.id}.json`, change);
+    });
+    release(); await rejected;
+  } finally { release?.(); IntegrationPlanner.prototype.assemble = original; }
+});
+
+test('acceptance verifies bytes outside project lock and rejects newly failed evidence', async t => {
+  const f = await setup(t); const item = await f.propose('accept-race'); await f.verify(item);
+  const original = f.src.integration.verifyArtifacts.bind(f.src.integration);
+  let entered, release;
+  const reached = new Promise(resolve => { entered = resolve; });
+  const gate = new Promise(resolve => { release = resolve; });
+  f.src.integration.verifyArtifacts = async receipts => { await original(receipts); entered(); await gate; };
+  const accepting = f.src.integration.accept(item.input);
+  const rejected = assert.rejects(accepting, /inputs changed during evaluation/);
+  await reached;
+  await f.verify(item, 'fail');
+  release(); await rejected;
+  assert.equal(await f.src.integration.read(`${f.src.integration.scope(item.input)}/${item.input.candidateId}/acceptance.json`), null);
 });

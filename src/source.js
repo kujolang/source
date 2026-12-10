@@ -1,3 +1,6 @@
+import { scopeCovers } from './auth.js';
+import { assertJsonBudget } from './json-budget.js';
+import { readJsonBatch } from './store-batch.js';
 // Source — application service layer.
 //
 // Wires the store, git, domain, policy, and capability layers into the
@@ -14,7 +17,7 @@ import { AsyncLocalStorage } from 'node:async_hooks';
 import { Store } from './store.js';
 import { GitRepo } from './git.js';
 import { artifactsBinding, artifactsFromEnv, checkArtifactsProtection } from './integrations/artifacts.js';
-import { CapabilityService } from './capability.js';
+import { CapabilityService, isExpired } from './capability.js';
 import {
   createProject,
   createWork,
@@ -34,9 +37,9 @@ import { scanSecrets } from './scan.js';
 import { IntegrationPlanner, digest } from './integration-planner.js';
 import { IntegrationBroker } from './integration-broker.js';
 import { VerificationDispatcher } from './verification-dispatcher.js';
-import { JobQueue } from './job-queue.js';
+import { JobQueue, workflowJobKey } from './job-queue.js';
 import { translateGitHubActions } from './integrations/github-actions.js';
-import { KeyedSemaphore, Semaphore } from './concurrency.js';
+import { KeyedSemaphore, Semaphore, mapConcurrent } from './concurrency.js';
 
 const DEFAULT_HUMAN_SESSION_TTL_MS = 24 * 60 * 60 * 1000;
 const DEFAULT_HUMAN_SESSION_ACTIONS = ['read_source', 'read_context', 'accept_change'];
@@ -55,6 +58,7 @@ export class Source {
     this.dataRoot = dataRoot;
     this.artifacts = artifacts;
     this.gitRoot = gitRoot;
+    if (!Number.isFinite(Number(maxArtifactBytes))) throw new Error('maxArtifactBytes must be finite');
     this.maxArtifactBytes = Math.min(512 * 1024 * 1024, Math.max(1, Math.trunc(maxArtifactBytes)));
     this.store = store ?? new Store(dataRoot);
     this.capabilities = new CapabilityService(this.store);
@@ -187,8 +191,10 @@ export class Source {
     const tx = typeof this.store.transactionAsync === 'function'
       ? (fn) => this.store.transactionAsync(fn)
       : (fn) => fn();
-    await tx(async () => write(`${this._orgRel(id)}/org.json`, org));
-    await audit({ event: 'org.create', orgId: id, name });
+    await tx(async () => {
+      await write(`${this._orgRel(id)}/org.json`, org);
+      await audit({ event: 'org.create', orgId: id, name });
+    });
     return org;
   }
 
@@ -220,8 +226,10 @@ export class Source {
     if (!(await this.getOrgAsync(orgId))) throw new Error(`org not found: ${orgId}`);
     if (!(await this.getPrincipalAsync(principalId))) throw new Error(`principal not found: ${principalId}`);
     const membership = { orgId, principalId, role, createdAt: new Date().toISOString() };
-    await this._asyncWrite(this._orgMemberRel(orgId, principalId), membership);
-    await this._asyncAudit({ event: 'org.member.add', orgId, principalId, role });
+    await this._asyncTransaction(async () => {
+      await this._asyncWrite(this._orgMemberRel(orgId, principalId), membership);
+      await this._asyncAudit({ event: 'org.member.add', orgId, principalId, role });
+    });
     return membership;
   }
 
@@ -239,11 +247,7 @@ export class Source {
     const ids = typeof this.store.listJsonAsync === 'function'
       ? await this.store.listJsonAsync(rel, { limit })
       : this.store.listJson(rel, { limit });
-    if (typeof this.store.readJsonManyAsync === 'function') {
-      const rows = await this.store.readJsonManyAsync(ids.map((id) => this._orgMemberRel(orgId, id)));
-      return rows.map((row) => row.json).filter(Boolean);
-    }
-    return Promise.all(ids.map((id) => this.getOrgMembershipAsync(orgId, id))).then((items) => items.filter(Boolean));
+    return (await readJsonBatch(this.store, ids.map((id) => this._orgMemberRel(orgId, id)))).filter(Boolean);
   }
 
   listOrgs({ cursor, limit } = {}) {
@@ -255,11 +259,7 @@ export class Source {
     const ids = typeof this.store.listJsonAsync === 'function'
       ? await this.store.listJsonAsync('orgs', { cursor, limit, includeDirs: true })
       : this.store.listJson('orgs', { cursor, limit, includeDirs: true });
-    if (typeof this.store.readJsonManyAsync === 'function') {
-      const rows = await this.store.readJsonManyAsync(ids.map((id) => `orgs/${id}.json`));
-      return rows.map((row) => row.json).filter(Boolean);
-    }
-    return Promise.all(ids.map((id) => this.getOrgAsync(id))).then((items) => items.filter(Boolean));
+    return (await readJsonBatch(this.store, ids.map((id) => `orgs/${id}/org.json`))).filter(Boolean);
   }
 
   createProject({ orgId, slug, name, description = '', visibility = 'private' }) {
@@ -278,11 +278,13 @@ export class Source {
     const id = await nextIdAsync(this.store, 'project');
     const project = createProject({ id, slug, name, description, visibility, ownerOrg: orgId });
     const rel = this._projectRel(orgId, id);
-    await this._asyncWriteMany([
-      [`${rel}/project.json`, project],
-      [`${rel}/policy.json`, defaultPolicy()],
-    ]);
-    await this._asyncAudit({ event: 'project.create', orgId, projectId: id, name });
+    await this._asyncTransaction(async () => {
+      await this._asyncWriteMany([
+        [`${rel}/project.json`, project],
+        [`${rel}/policy.json`, defaultPolicy()],
+      ]);
+      await this._asyncAudit({ event: 'project.create', orgId, projectId: id, name });
+    });
     return project;
   }
 
@@ -304,8 +306,13 @@ export class Source {
       project.description = String(description || '').slice(0, 10_000);
       project.visibility = visibility;
       if (Array.isArray(project.repositories)) {
-        const repos = await Promise.all(project.repositories.map((id) => this.getRepositoryAsync(orgId, projectId, id)));
-        await Promise.all(repos.filter(Boolean).map((repo) => this._asyncWrite(`${this._projectRel(orgId, projectId)}/repos/${repo.id}.json`, { ...repo, visibility })));
+        const rel = `${this._projectRel(orgId, projectId)}/repos`;
+        const repos = (await readJsonBatch(this.store, project.repositories.map(id => `${rel}/${id}.json`))).filter(Boolean);
+        for (let offset = 0; offset < repos.length; offset += 1000) {
+          const entries = repos.slice(offset, offset + 1000).map(repo => [`${rel}/${repo.id}.json`, { ...repo, visibility }]);
+          if (typeof this.store.writeJsonManyAsync === 'function') await this._asyncWriteMany(entries);
+          else await mapConcurrent(entries, 32, ([recordPath, value]) => this._asyncWrite(recordPath, value));
+        }
       }
       await this._asyncWrite(`${this._projectRel(orgId, projectId)}/project.json`, project);
       await this._asyncAudit({ event: 'project.update', orgId, projectId, visibility });
@@ -323,11 +330,7 @@ export class Source {
     const ids = typeof this.store.listJsonAsync === 'function'
       ? await this.store.listJsonAsync(rel, { cursor, limit, includeDirs: true })
       : this.store.listJson(rel, { cursor, limit, includeDirs: true });
-    if (typeof this.store.readJsonManyAsync === 'function') {
-      const rows = await this.store.readJsonManyAsync(ids.map((id) => `${rel}/${id}.json`));
-      return rows.map((row) => row.json).filter(Boolean);
-    }
-    return (await Promise.all(ids.map((id) => this.getProjectAsync(orgId, id)))).filter(Boolean);
+    return (await readJsonBatch(this.store, ids.map((id) => `${rel}/${id}/project.json`))).filter(Boolean);
   }
 
   // --- repository -------------------------------------------------------
@@ -392,6 +395,15 @@ export class Source {
     return this._repositoryAtRoot(orgId, projectId, repo);
   }
 
+  async getRepositoriesAsync(orgId, projectId, repoIds) {
+    if (typeof this.store.readJsonManyAsync !== 'function') {
+      return mapConcurrent(repoIds, 32, (id) => this.getRepositoryAsync(orgId, projectId, id));
+    }
+    const rel = `${this._projectRel(orgId, projectId)}/repos`;
+    const rows = await readJsonBatch(this.store, repoIds.map((id) => `${rel}/${id}.json`));
+    return rows.map((repo) => this._repositoryAtRoot(orgId, projectId, repo));
+  }
+
   async updateRepositoryAsync({ orgId, projectId, repoId, name, defaultBranch }) {
     return this._projectMutationAsync(orgId, projectId, async () => {
       const repo = await this.getRepositoryAsync(orgId, projectId, repoId);
@@ -408,14 +420,16 @@ export class Source {
   }
 
   async bindArtifactsRepositoryAsync({ orgId, projectId, repoId, name, createRemote = false }) {
-    if (!this.artifacts) throw new Error('Artifacts Worker configuration required');
-    const repository = await this.getRepositoryAsync(orgId, projectId, repoId);
-    if (!repository) throw new Error('repository not found');
-    if (repository.artifacts && repository.artifacts.name !== name) throw new Error('repository already bound to a different Artifacts repository');
-    const binding = await this.artifacts.bind(new GitRepo(repository.barePath), name, { createRemote, expectedBinding: repository.artifacts });
-    await this._asyncWrite(`${this._projectRel(orgId, projectId)}/repos/${repoId}.json`, { ...repository, artifacts: binding });
-    await this._asyncAudit({ event: 'repository.artifacts.bind', orgId, projectId, repoId, name });
-    return binding;
+    return this._projectMutationAsync(orgId, projectId, async () => {
+      if (!this.artifacts) throw new Error('Artifacts Worker configuration required');
+      const repository = await this.getRepositoryAsync(orgId, projectId, repoId);
+      if (!repository) throw new Error('repository not found');
+      if (repository.artifacts && repository.artifacts.name !== name) throw new Error('repository already bound to a different Artifacts repository');
+      const binding = await this.artifacts.bind(new GitRepo(repository.barePath), name, { createRemote, expectedBinding: repository.artifacts });
+      await this._asyncWrite(`${this._projectRel(orgId, projectId)}/repos/${repoId}.json`, { ...repository, artifacts: binding });
+      await this._asyncAudit({ event: 'repository.artifacts.bind', orgId, projectId, repoId, name });
+      return binding;
+    });
   }
 
   async getArtifactAsync(hash) {
@@ -425,7 +439,19 @@ export class Source {
   }
 
   gitRepo(orgId, projectId, repoId) {
-    const repo = this.getRepository(orgId, projectId, repoId);
+    return this._gitRepoFor(this.getRepository(orgId, projectId, repoId), repoId);
+  }
+
+  async gitRepoAsync(orgId, projectId, repoId) {
+    return this._gitRepoFor(await this.getRepositoryAsync(orgId, projectId, repoId), repoId);
+  }
+
+  async getRepositoryGitAsync(orgId, projectId, repoId) {
+    const repo = await this.getRepositoryAsync(orgId, projectId, repoId);
+    return repo ? { repo, git: this._gitRepoFor(repo, repoId) } : null;
+  }
+
+  _gitRepoFor(repo, repoId) {
     if (!repo) throw new Error(`repository not found: ${repoId}`);
     const git = new GitRepo(repo.barePath);
     git.artifacts = checkArtifactsProtection(git, repo.artifacts);
@@ -459,8 +485,8 @@ export class Source {
     const project = await readJson(`${this._projectRel(orgId, projectId)}/project.json`);
     if (!project) return null;
     if (typeof this.store.readJsonManyAsync === 'function') {
-      const rows = await this.store.readJsonManyAsync(project.repositories.map((id) => `${this._projectRel(orgId, projectId)}/repos/${id}.json`));
-      return this._repositoryAtRoot(orgId, projectId, rows.map((row) => row.json).find((repo) => repo && (repo.id === repoRef || repo.name === repoRef)) || null);
+      const rows = await readJsonBatch(this.store, project.repositories.map((id) => `${this._projectRel(orgId, projectId)}/repos/${id}.json`));
+      return this._repositoryAtRoot(orgId, projectId, rows.find((repo) => repo && (repo.id === repoRef || repo.name === repoRef)) || null);
     }
     for (const id of project.repositories) {
       const repo = await readJson(`${this._projectRel(orgId, projectId)}/repos/${id}.json`);
@@ -481,10 +507,12 @@ export class Source {
 
   async createPrincipalAsync({ type, name, password } = {}) {
     const id = await nextIdAsync(this.store, 'principal');
-    const passwordHash = type === 'human' && password ? this._hashPassword(password) : null;
+    const passwordHash = type === 'human' && password ? await this._hashPasswordAsync(password) : null;
     const principal = createPrincipal({ id, type, name, passwordHash });
-    await this._asyncWrite(`principals/${id}.json`, principal);
-    await this._asyncAudit({ event: 'principal.create', principalId: id, type, name });
+    await this._asyncTransaction(async () => {
+      await this._asyncWrite(`principals/${id}.json`, principal);
+      await this._asyncAudit({ event: 'principal.create', principalId: id, type, name });
+    });
     return this._publicPrincipal(principal);
   }
 
@@ -498,6 +526,13 @@ export class Source {
     if (typeof password !== 'string' || password.length < 12) throw new Error('human password must be at least 12 characters');
     const salt = randomBytes(16);
     return `scrypt$${salt.toString('hex')}$${scryptSync(password, salt, 32).toString('hex')}`;
+  }
+
+  async _hashPasswordAsync(password) {
+    if (typeof password !== 'string' || password.length < 12) throw new Error('human password must be at least 12 characters');
+    const salt = randomBytes(16);
+    const hash = await scryptAsync(password, salt, 32);
+    return `scrypt$${salt.toString('hex')}$${hash.toString('hex')}`;
   }
 
   verifyPrincipalPassword(principalId, password) {
@@ -529,10 +564,12 @@ export class Source {
   }
 
   getPrincipal(id) {
+    if (typeof id !== 'string' || !/^[A-Za-z0-9_-]{1,240}$/.test(id)) return null;
     return this.store.readJson(`principals/${id}.json`);
   }
 
   async getPrincipalAsync(id) {
+    if (typeof id !== 'string' || !/^[A-Za-z0-9_-]{1,240}$/.test(id)) return null;
     const rel = `principals/${id}.json`;
     return typeof this.store.readJsonAsync === 'function' ? this.store.readJsonAsync(rel) : this.getPrincipal(id);
   }
@@ -542,26 +579,32 @@ export class Source {
   // This is the "temporary session identity" grant: bounded to the org, project,
   // and work, expiring, and denied the authority to accept changes or modify
   // policy.
-  issueSessionCapability({ orgId, projectId, workId, principalId }) {
-    const cap = this.capabilities.issue({
-      principalId,
-      scope: { org: orgId, project: projectId, work: workId },
+  _sessionCapabilityOptions({ orgId, projectId, workId, principalId, parentCapability }) {
+    if (parentCapability && (parentCapability.principalId !== principalId || parentCapability.revoked || isExpired(parentCapability.expiresAt) || !scopeCovers(parentCapability, { org: orgId, project: projectId, work: workId }))) throw new Error('invalid parent session capability');
+    return {
+      principalId, scope: { org: orgId, project: projectId, work: workId },
+      // start_session deliberately delegates the standard agent actions, but
+      // must not erase explicit denials or extend the granting credential.
       allowed: ['read_source', 'read_context', 'submit_change', 'submit_evidence'],
-      denied: ['accept_change', 'modify_policy', 'publish_release'],
-    });
+      denied: [...new Set(['accept_change', 'modify_policy', 'publish_release', ...(parentCapability?.denied || [])])],
+      ...(parentCapability ? { expiresAt: parentCapability.expiresAt } : {}),
+    };
+  }
+
+  issueSessionCapability(input) {
+    const { orgId, projectId, workId, principalId } = input;
+    const cap = this.capabilities.issue(this._sessionCapabilityOptions(input));
     this.store.audit({ event: 'capability.issue', orgId, projectId, workId, principalId, capabilityId: cap.id });
     return cap;
   }
 
-  async issueSessionCapabilityAsync({ orgId, projectId, workId, principalId }) {
-    const cap = await this.capabilities.issueAsync({
-      principalId,
-      scope: { org: orgId, project: projectId, work: workId },
-      allowed: ['read_source', 'read_context', 'submit_change', 'submit_evidence'],
-      denied: ['accept_change', 'modify_policy', 'publish_release'],
+  async issueSessionCapabilityAsync(input) {
+    const { orgId, projectId, workId, principalId } = input;
+    return this._asyncTransaction(async () => {
+      const cap = await this.capabilities.issueAsync(this._sessionCapabilityOptions(input));
+      await this._asyncAudit({ event: 'capability.issue', orgId, projectId, workId, principalId, capabilityId: cap.id });
+      return cap;
     });
-    await this._asyncAudit({ event: 'capability.issue', orgId, projectId, workId, principalId, capabilityId: cap.id });
-    return cap;
   }
 
   // Issue a project-scoped capability for Git transport (clone/fetch/push).
@@ -700,7 +743,7 @@ export class Source {
       this.revokeHumanSession(sessionId);
       return null;
     }
-    if (capability.expiresAt && new Date(capability.expiresAt).getTime() < Date.now()) {
+    if (isExpired(capability.expiresAt)) {
       this.revokeHumanSession(sessionId);
       return null;
     }
@@ -709,11 +752,11 @@ export class Source {
       this.revokeHumanSession(sessionId);
       return null;
     }
-    if (session.expiresAt && new Date(session.expiresAt).getTime() < Date.now()) {
+    if (isExpired(session.expiresAt)) {
       this.revokeHumanSession(sessionId);
       return null;
     }
-    return session;
+    return { ...session, scope: capability.scope, capabilityId: capability.id };
   }
 
   async getHumanSessionAsync(sessionId) {
@@ -731,37 +774,36 @@ export class Source {
     if (!session.credential) return invalidate();
     const capability = await this.capabilities.lookupAsync(session.credential);
     if (!capability || capability.revoked) return invalidate();
-    if (capability.expiresAt && new Date(capability.expiresAt).getTime() < Date.now()) return invalidate();
-    if (session.revoked || (session.expiresAt && new Date(session.expiresAt).getTime() < Date.now())) return invalidate();
-    return session;
+    if (isExpired(capability.expiresAt)) return invalidate();
+    if (session.revoked || isExpired(session.expiresAt)) return invalidate();
+    return { ...session, scope: capability.scope, capabilityId: capability.id };
   }
 
   revokeHumanSession(sessionId) {
     if (typeof sessionId !== 'string' || !/^[a-f0-9]{48}$/.test(sessionId)) return null;
-    if (typeof this.store.deleteHumanSession === 'function') {
-      this.store.deleteHumanSession(sessionId);
-      return;
-    }
-    const rel = this._humanSessionRel(sessionId);
-    const session = this.store.readJson(rel);
-    if (!session) return;
-    session.revoked = true;
-    this.store.writeJson(rel, session);
+    return this.store.transaction(() => {
+      const rel = this._humanSessionRel(sessionId);
+      const session = this.store.readHumanSession ? this.store.readHumanSession(sessionId) : this.store.readJson(rel);
+      if (!session) return;
+      const cap = session.credential ? this.capabilities.lookup(session.credential) : null;
+      if (cap) this.capabilities.revoke(cap.id);
+      if (this.store.deleteHumanSession) this.store.deleteHumanSession(sessionId);
+      else this.store.writeJson(rel, { ...session, revoked: true });
+    });
   }
 
   async revokeHumanSessionAsync(sessionId) {
     if (typeof sessionId !== 'string' || !/^[a-f0-9]{48}$/.test(sessionId)) return null;
-    if (typeof this.store.deleteHumanSessionAsync === 'function') {
-      await this.store.deleteHumanSessionAsync(sessionId);
-      return;
-    }
-    const rel = this._humanSessionRel(sessionId);
-    const session = typeof this.store.readJsonAsync === 'function'
-      ? await this.store.readJsonAsync(rel)
-      : this.store.readJson(rel);
-    if (!session) return;
-    session.revoked = true;
-    await this._asyncWrite(rel, session);
+    return this._asyncTransaction(async () => {
+      const rel = this._humanSessionRel(sessionId);
+      const session = this.store.readHumanSessionAsync ? await this.store.readHumanSessionAsync(sessionId)
+        : this.store.readJsonAsync ? await this.store.readJsonAsync(rel) : this.store.readJson(rel);
+      if (!session) return;
+      const cap = session.credential ? await this.capabilities.lookupAsync(session.credential) : null;
+      if (cap) await this.capabilities.revokeAsync(cap.id);
+      if (this.store.deleteHumanSessionAsync) await this.store.deleteHumanSessionAsync(sessionId);
+      else await this._asyncWrite(rel, { ...session, revoked: true });
+    });
   }
 
   // --- work -------------------------------------------------------------
@@ -776,8 +818,10 @@ export class Source {
   async createWorkAsync({ orgId, projectId, intent, type = 'task', requester, requirements = [], acceptanceConditions = [], requiredEvidence = [], priority = 'medium' }) {
     const id = await nextIdAsync(this.store, 'work');
     const work = createWork({ id, type, intent, requester, requirements, acceptanceConditions, requiredEvidence, priority });
-    await this._asyncWrite(`${this._projectRel(orgId, projectId)}/work/${id}.json`, work);
-    await this._asyncAudit({ event: 'work.create', orgId, projectId, workId: id, intent });
+    await this._asyncTransaction(async () => {
+      await this._asyncWrite(`${this._projectRel(orgId, projectId)}/work/${id}.json`, work);
+      await this._asyncAudit({ event: 'work.create', orgId, projectId, workId: id, intent });
+    });
     return work;
   }
 
@@ -800,11 +844,7 @@ export class Source {
     const ids = typeof this.store.listJsonAsync === 'function'
       ? await this.store.listJsonAsync(rel, { cursor, limit })
       : this.store.listJson(rel, { cursor, limit });
-    if (typeof this.store.readJsonManyAsync === 'function') {
-      const rows = await this.store.readJsonManyAsync(ids.map((id) => `${rel}/${id}.json`));
-      return rows.map((row) => row.json).filter(Boolean);
-    }
-    return Promise.all(ids.map((id) => this.getWorkAsync(orgId, projectId, id))).then((items) => items.filter(Boolean));
+    return (await readJsonBatch(this.store, ids.map((id) => `${rel}/${id}.json`))).filter(Boolean);
   }
 
   _saveWork(orgId, projectId, work) {
@@ -876,6 +916,16 @@ export class Source {
     });
   }
 
+  async startSessionWithCapabilityAsync(input) {
+    const { orgId, projectId } = input;
+    return this._projectMutationAsync(orgId, projectId, async () => {
+      this._sessionCapabilityOptions(input);
+      const session = await this.startSessionAsync(input);
+      const capability = await this.issueSessionCapabilityAsync(input);
+      return { ...session, capability };
+    });
+  }
+
   getSession(orgId, projectId, sessionId) {
     return this.store.readJson(`${this._projectRel(orgId, projectId)}/sessions/${sessionId}.json`);
   }
@@ -891,15 +941,17 @@ export class Source {
   }
 
   // --- change -----------------------------------------------------------
-  submitChange({ orgId, projectId, workId, sessionId, baseCommit = '', headCommit = '', repositories = [], repositoryChanges = null }) {
+  submitChange({ orgId, projectId, workId, sessionId, authenticatedPrincipalId, baseCommit = '', headCommit = '', repositories = [], repositoryChanges = null }) {
     if (!Array.isArray(repositories) || (repositoryChanges != null && !Array.isArray(repositoryChanges)) || repositories.length > MAX_CHANGE_REPOSITORIES || (repositoryChanges && repositoryChanges.length > MAX_CHANGE_REPOSITORIES)) throw new Error('change repository limit exceeded');
+    if (sessionId != null && (typeof sessionId !== 'string' || !/^[A-Za-z0-9_-]{1,240}$/.test(sessionId))) throw new Error('invalid submission session');
+    const session = sessionId ? this.getSession(orgId, projectId, sessionId) : null;
+    if ((sessionId && authenticatedPrincipalId != null && !session) || (session && (session.workId !== workId || (authenticatedPrincipalId != null && session.principal !== authenticatedPrincipalId)))) throw new Error('submission session does not belong to this work and principal');
     const work = this.getWork(orgId, projectId, workId);
     if (!work) throw new Error(`work not found: ${workId}`);
     transitionWork(work, 'submitted');
     const id = nextId(this.store, 'change');
     const change = createChange({ id, workId, sessionId, baseCommit, headCommit, repositories, repositoryChanges });
     work.changes.push(id);
-    const session = this.getSession(orgId, projectId, sessionId);
     if (session) session.changes.push(id);
     this.store.transaction(() => {
       this.store.writeJson(`${this._projectRel(orgId, projectId)}/changes/${id}.json`, change);
@@ -910,20 +962,23 @@ export class Source {
     return change;
   }
 
-  async submitChangeAsync({ orgId, projectId, workId, sessionId, baseCommit = '', headCommit = '', repositories = [], repositoryChanges = null }) {
+  async submitChangeAsync({ orgId, projectId, workId, sessionId, authenticatedPrincipalId, baseCommit = '', headCommit = '', repositories = [], repositoryChanges = null }) {
     return this._projectMutationAsync(orgId, projectId, async () => {
       if (!Array.isArray(repositories) || (repositoryChanges != null && !Array.isArray(repositoryChanges)) || repositories.length > MAX_CHANGE_REPOSITORIES || (repositoryChanges && repositoryChanges.length > MAX_CHANGE_REPOSITORIES)) throw new Error('change repository limit exceeded');
+      if (sessionId != null && (typeof sessionId !== 'string' || !/^[A-Za-z0-9_-]{1,240}$/.test(sessionId))) throw new Error('invalid submission session');
+      const session = sessionId
+        ? (typeof this.store.readJsonAsync === 'function'
+          ? await this.store.readJsonAsync(`${this._projectRel(orgId, projectId)}/sessions/${sessionId}.json`)
+          : this.getSession(orgId, projectId, sessionId))
+        : null;
+      if ((sessionId && authenticatedPrincipalId != null && !session) || (session && (session.workId !== workId || (authenticatedPrincipalId != null && session.principal !== authenticatedPrincipalId)))) throw new Error('submission session does not belong to this work and principal');
       const work = await this.getWorkAsync(orgId, projectId, workId);
       if (!work) throw new Error(`work not found: ${workId}`);
       transitionWork(work, 'submitted');
       const id = await nextIdAsync(this.store, 'change');
       const change = createChange({ id, workId, sessionId, baseCommit, headCommit, repositories, repositoryChanges });
       work.changes.push(id);
-      const session = sessionId
-        ? (typeof this.store.readJsonAsync === 'function'
-          ? await this.store.readJsonAsync(`${this._projectRel(orgId, projectId)}/sessions/${sessionId}.json`)
-          : this.getSession(orgId, projectId, sessionId))
-        : null;
+
       if (session) session.changes.push(id);
       const writes = [
         [`${this._projectRel(orgId, projectId)}/changes/${id}.json`, change],
@@ -955,11 +1010,7 @@ export class Source {
     const ids = typeof this.store.listJsonAsync === 'function'
       ? await this.store.listJsonAsync(rel, { cursor, limit })
       : this.store.listJson(rel, { cursor, limit });
-    if (typeof this.store.readJsonManyAsync === 'function') {
-      const rows = await this.store.readJsonManyAsync(ids.map((id) => `${rel}/${id}.json`));
-      return rows.map((row) => row.json).filter(Boolean);
-    }
-    return (await Promise.all(ids.map((id) => this.getChangeAsync(orgId, projectId, id)))).filter(Boolean);
+    return (await readJsonBatch(this.store, ids.map((id) => `${rel}/${id}.json`))).filter(Boolean);
   }
 
   _saveChange(orgId, projectId, change) {
@@ -971,25 +1022,33 @@ export class Source {
   async planIntegrationAsync({ orgId, projectId, repoId, changeIds }) {
     if (![orgId, projectId, repoId].every((id) => /^[A-Za-z0-9_-]+$/.test(id))) throw new Error('invalid integration scope');
     if (!Array.isArray(changeIds) || !changeIds.length || changeIds.length > this.maxIntegrationProposals || new Set(changeIds).size !== changeIds.length || !changeIds.every((id) => /^[A-Za-z0-9_-]+$/.test(id))) throw new Error(`expected 1-${this.maxIntegrationProposals} distinct change IDs`);
-    return this._projectMutationAsync(orgId, projectId, async () => {
+    const readSnapshot = async () => {
       const repo = await this.getRepositoryAsync(orgId, projectId, repoId);
       if (!repo) throw new Error('integration repository not found');
       if (repo.artifacts) throw new Error('Artifacts candidate assembly requires remote reconciliation; not enabled');
       const policy = await this.getPolicyAsync(orgId, projectId);
-      const proposals = [];
-      for (const id of changeIds) {
-        const change = await this.getChangeAsync(orgId, projectId, id);
-        if (!change) throw new Error(`change not found: ${id}`);
+      const changes = await readJsonBatch(this.store, changeIds.map((id) => `${this._projectRel(orgId, projectId)}/changes/${id}.json`));
+      const proposals = changes.map((change, index) => {
+        if (!change) throw new Error(`change not found: ${changeIds[index]}`);
         if (change.repositoryChanges.length !== 1 || change.repositoryChanges[0].repoId !== repoId) throw new Error('integration currently requires single-repository changes in the selected repository');
-        proposals.push({ id, ...change.repositoryChanges[0], decisionState: change.decisionState });
-      }
+        return { id: changeIds[index], ...change.repositoryChanges[0], decisionState: change.decisionState };
+      });
       const planner = new IntegrationPlanner(repo.barePath, { maxProposals: this.maxIntegrationProposals });
       const baseCommit = await planner.git(['rev-parse', `refs/heads/${repo.defaultBranch}`]);
-      const report = await planner.assemble({ baseCommit, proposals, context: { orgId, projectId, repoId, branch: repo.defaultBranch, policyHash: digest({ project: policy, integration: repo.integrationPolicy || null }) }, ...{
-        exclusivePaths: policy.integration?.exclusivePaths ?? ['migrations/', 'generated/'],
-        dependencyGroups: policy.integration?.dependencyGroups ?? [],
-      } });
-      const snapshot = { ...report, orgId, projectId, repoId, branch: repo.defaultBranch, policyHash: digest({ project: policy, integration: repo.integrationPolicy || null }) };
+      return { repo, policy, proposals, baseCommit };
+    };
+    const initial = await this._projectMutationAsync(orgId, projectId, readSnapshot);
+    const { repo, policy, proposals, baseCommit } = initial;
+    const policyHash = digest({ project: policy, integration: repo.integrationPolicy || null });
+    const planner = new IntegrationPlanner(repo.barePath, { maxProposals: this.maxIntegrationProposals });
+    const report = await planner.assemble({ baseCommit, proposals,
+      context: { orgId, projectId, repoId, branch: repo.defaultBranch, policyHash },
+      exclusivePaths: policy.integration?.exclusivePaths ?? ['migrations/', 'generated/'],
+      dependencyGroups: policy.integration?.dependencyGroups ?? [],
+    });
+    return this._projectMutationAsync(orgId, projectId, async () => {
+      if (digest(await readSnapshot()) !== digest(initial)) throw new Error('integration inputs changed during assembly; replan');
+      const snapshot = { ...report, orgId, projectId, repoId, branch: repo.defaultBranch, policyHash };
       if (report.candidate) await this._asyncWrite(`${this._projectRel(orgId, projectId)}/integration/${repoId}/${report.candidate.id}.json`, snapshot);
       await this._asyncAudit({ event: 'integration.plan', orgId, projectId, repoId, candidateId: report.candidate?.id || null, accepted: report.candidate?.proposals.map((p) => p.id) || [], rejected: report.rejected, conflicts: report.conflicts });
       return snapshot;
@@ -1055,11 +1114,7 @@ export class Source {
   }
 
   async getEvidenceManyAsync(orgId, projectId, evidenceIds) {
-    if (typeof this.store.readJsonManyAsync === 'function') {
-      const rows = await this.store.readJsonManyAsync(evidenceIds.map((id) => `${this._projectRel(orgId, projectId)}/evidence/${id}.json`));
-      return rows.map((row) => row.json).filter(Boolean);
-    }
-    return (await Promise.all(evidenceIds.map((id) => this.getEvidenceAsync(orgId, projectId, id)))).filter(Boolean);
+    return (await readJsonBatch(this.store, evidenceIds.map(id => `${this._projectRel(orgId, projectId)}/evidence/${id}.json`))).filter(Boolean);
   }
 
   listEvidence(orgId, projectId) {
@@ -1072,11 +1127,7 @@ export class Source {
     const ids = typeof this.store.listJsonAsync === 'function'
       ? await this.store.listJsonAsync(rel, { cursor, limit })
       : this.store.listJson(rel, { cursor, limit });
-    if (typeof this.store.readJsonManyAsync === 'function') {
-      const rows = await this.store.readJsonManyAsync(ids.map((id) => `${rel}/${id}.json`));
-      return rows.map((row) => row.json).filter(Boolean);
-    }
-    return (await Promise.all(ids.map((id) => this.getEvidenceAsync(orgId, projectId, id)))).filter(Boolean);
+    return (await readJsonBatch(this.store, ids.map((id) => `${rel}/${id}.json`))).filter(Boolean);
   }
 
   getArtifact(hash) {
@@ -1304,11 +1355,7 @@ export class Source {
     if (!Array.isArray(decisionIds) || decisionIds.length > MAX_CHANGE_DECISIONS) throw new Error('change decisions exceed the bounded read limit');
     const uniqueIds = [...new Set(decisionIds)];
     const rel = `${this._projectRel(orgId, projectId)}/decisions`;
-    if (typeof this.store.readJsonManyAsync === 'function') {
-      const rows = await this.store.readJsonManyAsync(uniqueIds.map((id) => `${rel}/${id}.json`));
-      return rows.map((row) => row.json).filter(Boolean);
-    }
-    return Promise.all(uniqueIds.map((id) => this.getDecisionAsync(orgId, projectId, id))).then((items) => items.filter(Boolean));
+    return (await readJsonBatch(this.store, uniqueIds.map((id) => `${rel}/${id}.json`))).filter(Boolean);
   }
 
   // --- canonical state update (on accept) -------------------------------
@@ -1402,10 +1449,14 @@ export class Source {
   submitContribution({ orgId, projectId, repoRef, baseCommit, headCommit, intent = '', contributorName = 'contributor', principalId = null }) {
     const repo = this.resolveRepository(orgId, projectId, repoRef);
     if (!repo) throw new Error(`repository not found: ${repoRef}`);
-    const git = this.gitRepo(orgId, projectId, repo.id);
+    const git = this._gitRepoFor(repo, repo.id);
     if (!git.hasCommit(headCommit)) throw new Error('head commit not present in repository');
     if (baseCommit && !git.hasCommit(baseCommit)) throw new Error('base commit not present in repository');
     if (baseCommit === headCommit) throw new Error('no changes to submit (base == head)');
+    const changed = git.changedFiles(baseCommit, headCommit);
+    const findings = scanSecrets(git.diff(baseCommit, headCommit));
+    const nonEmpty = changed.length > 0;
+    const footprintArtifact = this._artifactBytes(JSON.stringify({ changedFiles: changed, nonEmpty }));
 
     // Contributor identity: a human principal (no auth in the MVP).
     const principal = principalId ? this.getPrincipal(principalId) : this.createPrincipal({ type: 'human', name: contributorName });
@@ -1423,9 +1474,7 @@ export class Source {
     const session = this.startSession({ orgId, projectId, workId: work.id, principalId: principal.id, baseCommit });
     const change = this.submitChange({ orgId, projectId, workId: work.id, sessionId: session.id, baseCommit, headCommit, repositories: [repo.id] });
 
-    // Deterministic footprint evidence (always available, no LLM, no test suite).
-    const changed = git.changedFiles(baseCommit, headCommit);
-    const nonEmpty = changed.length > 0;
+    // Deterministic footprint evidence from the preflight Git reads.
     const footprint = this.addEvidence({
       orgId,
       projectId,
@@ -1434,7 +1483,7 @@ export class Source {
       claim: 'change is non-empty',
       type: 'test',
       producer: principal.id,
-      artifact: JSON.stringify({ changedFiles: changed, nonEmpty }),
+      artifact: footprintArtifact,
       result: { status: nonEmpty ? 'pass' : 'fail' },
       validity: nonEmpty ? 'valid' : 'invalid',
     });
@@ -1443,7 +1492,6 @@ export class Source {
     // `security` evidence with validity 'invalid' so the finding is visible in
     // the Change's evidence chain (detective control; the maintainer's Decision
     // remains the gate).
-    const findings = this.scanChangeSecrets({ orgId, projectId, changeId: change.id });
     let securityEvidence = null;
     if (findings.length > 0) {
       securityEvidence = this.addEvidence({
@@ -1504,30 +1552,24 @@ export class Source {
       const apply = async () => {
         const current = await this.getChangeAsync(orgId, projectId, changeId);
         if (!current || current.decisionState !== 'accepted') throw new Error('change is no longer accepted');
-        const results = new Array(targets.length);
-        let nextTarget = 0;
-        const applyTarget = async () => {
-          while (true) {
-            const index = nextTarget++;
-            if (index >= targets.length) return;
-            const target = targets[index];
-            if ((await this.getRepositoryAsync(orgId, projectId, target.repoId))?.integrationPolicy) throw new Error('protected repository requires integration broker promotion');
-            const git = this.gitRepo(orgId, projectId, target.repoId);
-            if (!(await git.hasCommitAsync(target.headCommit))) {
-              results[index] = { repoId: target.repoId, ok: false, reason: 'head commit not present in repository' };
-              continue;
-            }
-            const branch = await git.defaultBranchAsync();
-            const binding = git.artifacts;
-            const result = binding
-              ? (this.artifacts ? await this.artifacts.promote(git, binding, target.baseCommit, target.headCommit)
-                : { ok: false, reason: 'Artifacts Worker configuration required; local fallback refused' })
-              : await git.fastForwardAsync(target.baseCommit, target.headCommit, branch);
-            await this._asyncAudit({ event: 'canonical.update', orgId, projectId, changeId, repoId: target.repoId, branch, ...result });
-            results[index] = { repoId: target.repoId, ...result };
+        const prepared = await mapConcurrent(targets, this.canonicalRepoConcurrency, async (target) => {
+          const repository = await this.getRepositoryAsync(orgId, projectId, target.repoId);
+          if (repository?.integrationPolicy) throw new Error('protected repository requires integration broker promotion');
+          return { target, git: this._gitRepoFor(repository, target.repoId) };
+        });
+        const results = await mapConcurrent(prepared, this.canonicalRepoConcurrency, async ({ target, git }) => {
+          if (!(await git.hasCommitAsync(target.headCommit))) {
+            return { repoId: target.repoId, ok: false, reason: 'head commit not present in repository' };
           }
-        };
-        await Promise.all(Array.from({ length: Math.min(this.canonicalRepoConcurrency, targets.length) }, () => applyTarget()));
+          const branch = await git.defaultBranchAsync();
+          const binding = git.artifacts;
+          const result = binding
+            ? (this.artifacts ? await this.artifacts.promote(git, binding, target.baseCommit, target.headCommit)
+              : { ok: false, reason: 'Artifacts Worker configuration required; local fallback refused' })
+            : await git.fastForwardAsync(target.baseCommit, target.headCommit, branch);
+          await this._asyncAudit({ event: 'canonical.update', orgId, projectId, changeId, repoId: target.repoId, branch, ...result });
+          return { repoId: target.repoId, ...result };
+        });
         const ok = results.every((result) => result.ok);
         if (ok) {
           const work = await this.getWorkAsync(orgId, projectId, change.workId);
@@ -1554,18 +1596,10 @@ export class Source {
   async scanChangeSecretsAsync({ orgId, projectId, changeId }) {
     const change = await this.getChangeAsync(orgId, projectId, changeId);
     if (!change) throw new Error(`change not found: ${changeId}`);
-    const findingsByTarget = new Array(change.repositoryChanges.length);
-    let nextTarget = 0;
-    const scanTarget = async () => {
-      while (true) {
-        const index = nextTarget++;
-        if (index >= change.repositoryChanges.length) return;
-        const repositoryChange = change.repositoryChanges[index];
-        const git = this.gitRepo(orgId, projectId, repositoryChange.repoId);
-        findingsByTarget[index] = scanSecrets(await git.diffAsync(repositoryChange.baseCommit, repositoryChange.headCommit));
-      }
-    };
-    await Promise.all(Array.from({ length: Math.min(this.canonicalRepoConcurrency, change.repositoryChanges.length) }, () => scanTarget()));
+    const findingsByTarget = await mapConcurrent(change.repositoryChanges, this.canonicalRepoConcurrency, async (target) => {
+      const git = await this.gitRepoAsync(orgId, projectId, target.repoId);
+      return scanSecrets(await git.diffAsync(target.baseCommit, target.headCommit));
+    });
     return findingsByTarget.flat();
   }
 
@@ -1605,10 +1639,14 @@ export class Source {
     }
     const repo = await this.resolveRepositoryAsync(orgId, projectId, repoRef);
     if (!repo) throw new Error(`repository not found: ${repoRef}`);
-    const git = this.gitRepo(orgId, projectId, repo.id);
+    const git = this._gitRepoFor(repo, repo.id);
     if (!(await git.hasCommitAsync(headCommit))) throw new Error('head commit not present in repository');
     if (baseCommit && !(await git.hasCommitAsync(baseCommit))) throw new Error('base commit not present in repository');
     if (baseCommit === headCommit) throw new Error('no changes to submit (base == head)');
+    const changed = await git.changedFilesAsync(baseCommit, headCommit);
+    const findings = scanSecrets(await git.diffAsync(baseCommit, headCommit));
+    const nonEmpty = changed.length > 0;
+    const footprintArtifact = this._artifactBytes(JSON.stringify({ changedFiles: changed, nonEmpty }));
 
     const principal = principalId
       ? await this.getPrincipalAsync(principalId)
@@ -1618,13 +1656,10 @@ export class Source {
     await this.claimWorkAsync({ orgId, projectId, workId: work.id, principalId: principal.id });
     const session = await this.startSessionAsync({ orgId, projectId, workId: work.id, principalId: principal.id, baseCommit });
     const change = await this.submitChangeAsync({ orgId, projectId, workId: work.id, sessionId: session.id, baseCommit, headCommit, repositories: [repo.id] });
-    const changed = await git.changedFilesAsync(baseCommit, headCommit);
-    const nonEmpty = changed.length > 0;
     const footprint = await this.addEvidenceAsync({
       orgId, projectId, changeId: change.id, subject: 'change footprint', claim: 'change is non-empty', type: 'test', producer: principal.id,
-      artifact: JSON.stringify({ changedFiles: changed, nonEmpty }), result: { status: nonEmpty ? 'pass' : 'fail' }, validity: nonEmpty ? 'valid' : 'invalid',
+      artifact: footprintArtifact, result: { status: nonEmpty ? 'pass' : 'fail' }, validity: nonEmpty ? 'valid' : 'invalid',
     });
-    const findings = await this.scanChangeSecretsAsync({ orgId, projectId, changeId: change.id });
     let securityEvidence = null;
     if (findings.length > 0) {
       securityEvidence = await this.addEvidenceAsync({
@@ -1725,7 +1760,7 @@ export class Source {
     for (const [index, job] of jobs.entries()) {
       if (!job || typeof job.kind !== 'string' || !/^[A-Za-z0-9_.:-]{1,120}$/.test(job.kind)) throw new Error('workflow job kinds must be safe event names');
       if (!/^[A-Za-z0-9_.:-]{1,120}$/.test(jobIdList[index])) throw new Error('workflow job IDs must be safe event names');
-      if (Buffer.byteLength(JSON.stringify(job.payload ?? {})) > 16 * 1024) throw new Error('workflow job payload too large');
+      assertJsonBudget(job.payload ?? {}, { maxBytes: 16 * 1024, label: 'workflow job payload' });
       const needs = job.payload?.needs == null ? [] : Array.isArray(job.payload.needs) ? job.payload.needs : [job.payload.needs];
       if (needs.length > 100 || needs.some((dependency) => typeof dependency !== 'string' || !jobIds.has(dependency))) {
         throw new Error(`workflow job dependencies are invalid at index ${index}`);
@@ -1760,8 +1795,10 @@ export class Source {
       source,
       createdAt: new Date().toISOString(),
     };
-    await this._asyncWrite(this._workflowRel(orgId, projectId, id), workflow);
-    await this._asyncAudit({ event: 'workflow.create', orgId, projectId, workflowId: id, name, triggers: workflow.triggers });
+    await this._asyncTransaction(async () => {
+      await this._asyncWrite(this._workflowRel(orgId, projectId, id), workflow);
+      await this._asyncAudit({ event: 'workflow.create', orgId, projectId, workflowId: id, name, triggers: workflow.triggers });
+    });
     return workflow;
   }
 
@@ -1789,42 +1826,57 @@ export class Source {
     const ids = typeof this.store.listJsonAsync === 'function'
       ? await this.store.listJsonAsync(rel, { cursor, limit })
       : this.store.listJson(rel, { cursor, limit });
-    if (typeof this.store.readJsonManyAsync === 'function') {
-      const rows = await this.store.readJsonManyAsync(ids.map((id) => this._workflowRel(orgId, projectId, id)));
-      return rows.map((row) => row.json).filter(Boolean);
-    }
-    return (await Promise.all(ids.map((id) => this.getWorkflowAsync(orgId, projectId, id)))).filter(Boolean);
+    return (await readJsonBatch(this.store, ids.map((id) => this._workflowRel(orgId, projectId, id)))).filter(Boolean);
   }
 
   async dispatchWorkflowAsync({ orgId, projectId, workflowId = null, event, eventId = null, payload = {}, maxQueueDepth = 100_000, maxWorkflowJobs = 1_000 }) {
     if (typeof event !== 'string' || !/^[A-Za-z0-9_.:-]{1,120}$/.test(event)) throw new Error('event must be a safe event name');
-    if (Buffer.byteLength(JSON.stringify(payload)) > 64 * 1024) throw new Error('event payload too large');
+    assertJsonBudget(payload, { maxBytes: 64 * 1024, label: 'event payload' });
     const safeMaxWorkflowJobs = Number.isInteger(maxWorkflowJobs) && maxWorkflowJobs > 0 ? Math.min(maxWorkflowJobs, 100_000) : 1_000;
-    const resolvedEventId = eventId || randomHex(16);
-    if (String(resolvedEventId).length > 120) throw new Error('eventId must be at most 120 characters');
-    const workflows = await this.listWorkflowsAsync(orgId, projectId, { limit: 1000 });
-    const runs = [];
+    const resolvedEventId = eventId ?? randomHex(16);
+    if (typeof resolvedEventId !== 'string' || resolvedEventId.length < 1 || resolvedEventId.length > 120) throw new Error('eventId must be a string of 1-120 characters');
+    // Preflight the complete catalog before any queue mutation. Keep only
+    // matching definitions, bounded by the aggregate job budget.
+    const workflows = [];
     let dispatchedJobCount = 0;
-    for (const workflow of workflows.filter((candidate) => (!workflowId || candidate.id === workflowId) && candidate.enabled && candidate.triggers.includes(event))) {
-      if (dispatchedJobCount + workflow.jobs.length > safeMaxWorkflowJobs) throw new Error('workflow dispatch fanout exceeds configured limit');
-      dispatchedJobCount += workflow.jobs.length;
-      const jobKeys = new Map(workflow.jobs.map((definition, step) => [definition.payload?.jobId || String(step), `${orgId}:${projectId}:${workflow.id}:${resolvedEventId}:${step}`]));
-      const definitions = workflow.jobs.map((definition, step) => ({
-          kind: definition.kind,
-          payload: { workflowId: workflow.id, workflowVersion: workflow.version, event, eventId: resolvedEventId, step, input: payload, parameters: definition.payload },
-          orgId,
-          projectId,
-          maxQueueDepth,
-          dedupeKey: `${orgId}:${projectId}:${workflow.id}:${resolvedEventId}:${step}`,
-          dependsOn: (Array.isArray(definition.payload?.needs) ? definition.payload.needs : definition.payload?.needs ? [definition.payload.needs] : []).map((dependency) => jobKeys.get(dependency)).filter(Boolean),
-      }));
-      const jobs = typeof this.store.enqueueJobsAsync === 'function'
-        ? await this.jobs.enqueueBatch({ jobs: definitions, maxQueueDepth })
-        : await Promise.all(definitions.map((definition) => this.jobs.enqueue(definition)));
-      runs.push({ workflowId: workflow.id, version: workflow.version, jobs });
-    }
-    await this._asyncAudit({ event: 'workflow.dispatch', orgId, projectId, workflowEvent: event, eventId: resolvedEventId, workflowCount: runs.length });
-    return { event, eventId: resolvedEventId, workflows: runs };
+    let cursor;
+    do {
+      const page = workflowId
+        ? [await this.getWorkflowAsync(orgId, projectId, workflowId)].filter(Boolean)
+        : await this.listWorkflowsAsync(orgId, projectId, { cursor, limit: 1000 });
+      for (const workflow of page) {
+        if (!workflow.enabled || !workflow.triggers.includes(event)) continue;
+        this._validateWorkflow(workflow);
+        dispatchedJobCount += workflow.jobs.length;
+        if (dispatchedJobCount > safeMaxWorkflowJobs) throw new Error('workflow dispatch fanout exceeds configured limit');
+        workflows.push(workflow);
+      }
+      if (workflowId || page.length < 1000) break;
+      cursor = page.at(-1).id;
+    } while (true);
+    // PostgreSQL keeps every workflow batch and its dispatch audit in one
+    // transaction, including queue-capacity and later-batch failures.
+    return this._asyncTransaction(async () => {
+      const runs = [];
+      for (const workflow of workflows) {
+        const jobKeys = new Map(workflow.jobs.map((definition, step) => [definition.payload?.jobId || String(step), workflowJobKey(orgId, projectId, workflow.id, resolvedEventId, step)]));
+        const definitions = workflow.jobs.map((definition, step) => ({
+            kind: definition.kind,
+            payload: { workflowId: workflow.id, workflowVersion: workflow.version, event, eventId: resolvedEventId, step, input: payload, parameters: definition.payload },
+            orgId,
+            projectId,
+            maxQueueDepth,
+            dedupeKey: workflowJobKey(orgId, projectId, workflow.id, resolvedEventId, step),
+            dependsOn: (Array.isArray(definition.payload?.needs) ? definition.payload.needs : definition.payload?.needs ? [definition.payload.needs] : []).map((dependency) => jobKeys.get(dependency)).filter(Boolean),
+        }));
+        const jobs = typeof this.store.enqueueJobsAsync === 'function'
+          ? await this.jobs.enqueueBatch({ jobs: definitions, maxQueueDepth })
+          : await Promise.all(definitions.map((definition) => this.jobs.enqueue(definition)));
+        runs.push({ workflowId: workflow.id, version: workflow.version, jobs });
+      }
+      await this._asyncAudit({ event: 'workflow.dispatch', orgId, projectId, workflowEvent: event, eventId: resolvedEventId, workflowCount: runs.length });
+      return { event, eventId: resolvedEventId, workflows: runs };
+    });
   }
 
   readAudit() {
