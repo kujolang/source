@@ -31,6 +31,35 @@ test('Semaphore bounds active work and rejects beyond the queue budget', async (
   releaseSecond();
 });
 
+test('Semaphore removes cancelled head, middle and tail waiters while keeping FIFO', async () => {
+  const semaphore = new Semaphore({ capacity: 1, queue: 5 });
+  const first = await semaphore.acquire();
+  const controllers = Array.from({ length: 3 }, () => new AbortController());
+  const head = semaphore.acquire({ signal: controllers[0].signal });
+  const second = semaphore.acquire();
+  const middle = semaphore.acquire({ signal: controllers[1].signal });
+  const third = semaphore.acquire();
+  const tail = semaphore.acquire({ signal: controllers[2].signal });
+  assert.equal(await semaphore.acquire(), null);
+  for (const controller of controllers) controller.abort();
+  assert.deepEqual(await Promise.all([head, middle, tail]), [null, null, null]);
+  assert.equal(semaphore.waiters.length, 2);
+  const last = semaphore.acquire();
+  const order = [];
+  for (const [index, pending] of [second, third, last].entries()) {
+    pending.then((release) => {
+      order.push(index);
+      release();
+    });
+  }
+  first();
+  first();
+  await last;
+  assert.deepEqual(order, [0, 1, 2]);
+  assert.equal(semaphore.active, 0);
+  assert.equal(semaphore.waiters.length, 0);
+});
+
 test('KeyedSemaphore isolates tenants and removes idle buckets', async () => {
   const slots = new KeyedSemaphore({ capacity: 1, queue: 0, maxKeys: 2 });
   const first = await slots.acquire('project-a');

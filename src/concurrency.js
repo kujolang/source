@@ -6,7 +6,7 @@ export class Semaphore {
     this.capacity = capacity;
     this.queueLimit = Math.max(0, Number.isInteger(queue) ? queue : 0);
     this.active = 0;
-    this.waiters = [];
+    this.waiters = { head: null, tail: null, length: 0 };
     this.rejected = 0;
   }
 
@@ -21,17 +21,36 @@ export class Semaphore {
       return Promise.resolve(null);
     }
     return new Promise((resolve) => {
-      const grant = () => {
-        signal?.removeEventListener('abort', cancel);
-        resolve(this._permit());
+      const queue = this.waiters;
+      const waiter = {
+        previous: queue.tail,
+        next: null,
+        grant: () => {
+          signal?.removeEventListener('abort', cancel);
+          resolve(this._permit());
+        },
       };
       const cancel = () => {
-        this.waiters.splice(this.waiters.indexOf(grant), 1);
+        this._removeWaiter(waiter);
         resolve(null);
       };
-      this.waiters.push(grant);
+      if (queue.tail) queue.tail.next = waiter;
+      else queue.head = waiter;
+      queue.tail = waiter;
+      queue.length += 1;
       signal?.addEventListener('abort', cancel, { once: true });
     });
+  }
+
+  _removeWaiter(waiter) {
+    const queue = this.waiters;
+    const { previous, next } = waiter;
+    if (previous) previous.next = next;
+    else queue.head = next;
+    if (next) next.previous = previous;
+    else queue.tail = previous;
+    waiter.previous = waiter.next = null;
+    queue.length -= 1;
   }
 
   _permit() {
@@ -39,9 +58,13 @@ export class Semaphore {
     return () => {
       if (released) return;
       released = true;
-      const next = this.waiters.shift();
-      if (next) next();
-      else this.active -= 1;
+      const next = this.waiters.head;
+      if (next) {
+        this._removeWaiter(next);
+        next.grant();
+      } else {
+        this.active -= 1;
+      }
     };
   }
 }
