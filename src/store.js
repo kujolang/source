@@ -43,8 +43,12 @@ export class Store {
     this._asyncWriteTail = Promise.resolve();
   }
 
-  _p(...segments) {
-    return path.join(this.root, ...segments);
+  _p(relativePath) {
+    if (typeof relativePath !== 'string' || path.isAbsolute(relativePath)
+      || relativePath.split(path.sep).includes('..')) {
+      throw new Error('invalid store path');
+    }
+    return path.join(this.root, relativePath);
   }
 
   _ensureDir(dir) {

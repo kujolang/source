@@ -45,10 +45,10 @@ export class CapabilityService {
   }
 
   // Issue a capability. Returns the grant record (including the credential).
-  issue({ principalId, scope, allowed = [], denied = [], ttlMs = 4 * 60 * 60 * 1000 }) {
+  issue({ principalId, scope, allowed = [], denied = [], ttlMs = 4 * 60 * 60 * 1000, expiresAt: expiryLimit }) {
     const id = nextId(this.store, 'capability');
     const credential = randomHex(24);
-    const expiresAt = new Date(Date.now() + ttlMs).toISOString();
+    const expiresAt = new Date(Math.min(Date.now() + ttlMs, expiryLimit == null ? Infinity : Date.parse(expiryLimit))).toISOString();
     const cap = createCapability({ id, principalId, scope, allowed, denied, expiresAt, credential });
     this.store.writeJson(this._rel(id), this._persisted(cap));
     if (typeof this.store.getCapabilityByCredential !== 'function' && typeof this.store.getCapabilityByCredentialAsync !== 'function') this._cache.set(credential, cap);
@@ -56,10 +56,10 @@ export class CapabilityService {
     return cap;
   }
 
-  async issueAsync({ principalId, scope, allowed = [], denied = [], ttlMs = 4 * 60 * 60 * 1000 }) {
+  async issueAsync({ principalId, scope, allowed = [], denied = [], ttlMs = 4 * 60 * 60 * 1000, expiresAt: expiryLimit }) {
     const id = await nextIdAsync(this.store, 'capability');
     const credential = randomHex(24);
-    const expiresAt = new Date(Date.now() + ttlMs).toISOString();
+    const expiresAt = new Date(Math.min(Date.now() + ttlMs, expiryLimit == null ? Infinity : Date.parse(expiryLimit))).toISOString();
     const cap = createCapability({ id, principalId, scope, allowed, denied, expiresAt, credential });
     if (typeof this.store.writeJsonAsync === 'function') await this.store.writeJsonAsync(this._rel(id), this._persisted(cap));
     else this.store.writeJson(this._rel(id), this._persisted(cap));

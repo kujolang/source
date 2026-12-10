@@ -1,3 +1,4 @@
+import { scopeCovers } from './auth.js';
 import { assertJsonBudget } from './json-budget.js';
 import { readJsonBatch } from './store-batch.js';
 // Source — application service layer.
@@ -563,10 +564,12 @@ export class Source {
   }
 
   getPrincipal(id) {
+    if (typeof id !== 'string' || !/^[A-Za-z0-9_-]{1,240}$/.test(id)) return null;
     return this.store.readJson(`principals/${id}.json`);
   }
 
   async getPrincipalAsync(id) {
+    if (typeof id !== 'string' || !/^[A-Za-z0-9_-]{1,240}$/.test(id)) return null;
     const rel = `principals/${id}.json`;
     return typeof this.store.readJsonAsync === 'function' ? this.store.readJsonAsync(rel) : this.getPrincipal(id);
   }
@@ -576,25 +579,29 @@ export class Source {
   // This is the "temporary session identity" grant: bounded to the org, project,
   // and work, expiring, and denied the authority to accept changes or modify
   // policy.
-  issueSessionCapability({ orgId, projectId, workId, principalId }) {
-    const cap = this.capabilities.issue({
-      principalId,
-      scope: { org: orgId, project: projectId, work: workId },
+  _sessionCapabilityOptions({ orgId, projectId, workId, principalId, parentCapability }) {
+    if (parentCapability && (parentCapability.principalId !== principalId || parentCapability.revoked || isExpired(parentCapability.expiresAt) || !scopeCovers(parentCapability, { org: orgId, project: projectId, work: workId }))) throw new Error('invalid parent session capability');
+    return {
+      principalId, scope: { org: orgId, project: projectId, work: workId },
+      // start_session deliberately delegates the standard agent actions, but
+      // must not erase explicit denials or extend the granting credential.
       allowed: ['read_source', 'read_context', 'submit_change', 'submit_evidence'],
-      denied: ['accept_change', 'modify_policy', 'publish_release'],
-    });
+      denied: [...new Set(['accept_change', 'modify_policy', 'publish_release', ...(parentCapability?.denied || [])])],
+      ...(parentCapability ? { expiresAt: parentCapability.expiresAt } : {}),
+    };
+  }
+
+  issueSessionCapability(input) {
+    const { orgId, projectId, workId, principalId } = input;
+    const cap = this.capabilities.issue(this._sessionCapabilityOptions(input));
     this.store.audit({ event: 'capability.issue', orgId, projectId, workId, principalId, capabilityId: cap.id });
     return cap;
   }
 
-  async issueSessionCapabilityAsync({ orgId, projectId, workId, principalId }) {
+  async issueSessionCapabilityAsync(input) {
+    const { orgId, projectId, workId, principalId } = input;
     return this._asyncTransaction(async () => {
-      const cap = await this.capabilities.issueAsync({
-        principalId,
-        scope: { org: orgId, project: projectId, work: workId },
-        allowed: ['read_source', 'read_context', 'submit_change', 'submit_evidence'],
-        denied: ['accept_change', 'modify_policy', 'publish_release'],
-      });
+      const cap = await this.capabilities.issueAsync(this._sessionCapabilityOptions(input));
       await this._asyncAudit({ event: 'capability.issue', orgId, projectId, workId, principalId, capabilityId: cap.id });
       return cap;
     });
@@ -909,6 +916,16 @@ export class Source {
     });
   }
 
+  async startSessionWithCapabilityAsync(input) {
+    const { orgId, projectId } = input;
+    return this._projectMutationAsync(orgId, projectId, async () => {
+      this._sessionCapabilityOptions(input);
+      const session = await this.startSessionAsync(input);
+      const capability = await this.issueSessionCapabilityAsync(input);
+      return { ...session, capability };
+    });
+  }
+
   getSession(orgId, projectId, sessionId) {
     return this.store.readJson(`${this._projectRel(orgId, projectId)}/sessions/${sessionId}.json`);
   }
@@ -924,15 +941,17 @@ export class Source {
   }
 
   // --- change -----------------------------------------------------------
-  submitChange({ orgId, projectId, workId, sessionId, baseCommit = '', headCommit = '', repositories = [], repositoryChanges = null }) {
+  submitChange({ orgId, projectId, workId, sessionId, authenticatedPrincipalId, baseCommit = '', headCommit = '', repositories = [], repositoryChanges = null }) {
     if (!Array.isArray(repositories) || (repositoryChanges != null && !Array.isArray(repositoryChanges)) || repositories.length > MAX_CHANGE_REPOSITORIES || (repositoryChanges && repositoryChanges.length > MAX_CHANGE_REPOSITORIES)) throw new Error('change repository limit exceeded');
+    if (sessionId != null && (typeof sessionId !== 'string' || !/^[A-Za-z0-9_-]{1,240}$/.test(sessionId))) throw new Error('invalid submission session');
+    const session = sessionId ? this.getSession(orgId, projectId, sessionId) : null;
+    if ((sessionId && authenticatedPrincipalId != null && !session) || (session && (session.workId !== workId || (authenticatedPrincipalId != null && session.principal !== authenticatedPrincipalId)))) throw new Error('submission session does not belong to this work and principal');
     const work = this.getWork(orgId, projectId, workId);
     if (!work) throw new Error(`work not found: ${workId}`);
     transitionWork(work, 'submitted');
     const id = nextId(this.store, 'change');
     const change = createChange({ id, workId, sessionId, baseCommit, headCommit, repositories, repositoryChanges });
     work.changes.push(id);
-    const session = this.getSession(orgId, projectId, sessionId);
     if (session) session.changes.push(id);
     this.store.transaction(() => {
       this.store.writeJson(`${this._projectRel(orgId, projectId)}/changes/${id}.json`, change);
@@ -943,20 +962,23 @@ export class Source {
     return change;
   }
 
-  async submitChangeAsync({ orgId, projectId, workId, sessionId, baseCommit = '', headCommit = '', repositories = [], repositoryChanges = null }) {
+  async submitChangeAsync({ orgId, projectId, workId, sessionId, authenticatedPrincipalId, baseCommit = '', headCommit = '', repositories = [], repositoryChanges = null }) {
     return this._projectMutationAsync(orgId, projectId, async () => {
       if (!Array.isArray(repositories) || (repositoryChanges != null && !Array.isArray(repositoryChanges)) || repositories.length > MAX_CHANGE_REPOSITORIES || (repositoryChanges && repositoryChanges.length > MAX_CHANGE_REPOSITORIES)) throw new Error('change repository limit exceeded');
+      if (sessionId != null && (typeof sessionId !== 'string' || !/^[A-Za-z0-9_-]{1,240}$/.test(sessionId))) throw new Error('invalid submission session');
+      const session = sessionId
+        ? (typeof this.store.readJsonAsync === 'function'
+          ? await this.store.readJsonAsync(`${this._projectRel(orgId, projectId)}/sessions/${sessionId}.json`)
+          : this.getSession(orgId, projectId, sessionId))
+        : null;
+      if ((sessionId && authenticatedPrincipalId != null && !session) || (session && (session.workId !== workId || (authenticatedPrincipalId != null && session.principal !== authenticatedPrincipalId)))) throw new Error('submission session does not belong to this work and principal');
       const work = await this.getWorkAsync(orgId, projectId, workId);
       if (!work) throw new Error(`work not found: ${workId}`);
       transitionWork(work, 'submitted');
       const id = await nextIdAsync(this.store, 'change');
       const change = createChange({ id, workId, sessionId, baseCommit, headCommit, repositories, repositoryChanges });
       work.changes.push(id);
-      const session = sessionId
-        ? (typeof this.store.readJsonAsync === 'function'
-          ? await this.store.readJsonAsync(`${this._projectRel(orgId, projectId)}/sessions/${sessionId}.json`)
-          : this.getSession(orgId, projectId, sessionId))
-        : null;
+
       if (session) session.changes.push(id);
       const writes = [
         [`${this._projectRel(orgId, projectId)}/changes/${id}.json`, change],

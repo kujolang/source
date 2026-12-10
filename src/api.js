@@ -346,13 +346,13 @@ async function sessionCredential(src, req) {
   return session?.credential || null;
 }
 
-function sessionHeaders(session) {
+function sessionHeaders(session, secure = false) {
   const maxAge = session?.expiresAt ? Math.max(1, Math.floor((new Date(session.expiresAt).getTime() - Date.now()) / 1000)) : 0;
-  return `${SESSION_COOKIE}=${session.id}; HttpOnly; Path=/; SameSite=Lax; Max-Age=${maxAge}`;
+  return `${SESSION_COOKIE}=${session.id}; HttpOnly; Path=/; SameSite=Lax; Max-Age=${maxAge}${secure ? '; Secure' : ''}`;
 }
 
-function clearSessionHeader() {
-  return `${SESSION_COOKIE}=; HttpOnly; Path=/; SameSite=Lax; Max-Age=0`;
+function clearSessionHeader(secure = false) {
+  return `${SESSION_COOKIE}=; HttpOnly; Path=/; SameSite=Lax; Max-Age=0${secure ? '; Secure' : ''}`;
 }
 
 function wantsHtml(req) {
@@ -515,6 +515,20 @@ export function createServer(src, { port = 8790, tls, host, trustProxy = false, 
       }
       const url = new URL(req.url, `http://${req.headers.host || 'localhost'}`);
       const pathname = url.pathname;
+      const secureRequest = Boolean(req.socket.encrypted) || (trustProxy && req.headers['x-forwarded-proto'] === 'https');
+      const sessionId = parseSessionCookie(req.headers.cookie);
+      const sessionRoute = pathname === '/login' || pathname === '/logout';
+      if (sessionRoute || sessionId || req.headers.authorization) res.setHeader('Cache-Control', 'no-store');
+      // Cookies are ambient authority, including across same-site sibling hosts.
+      // Non-browser clients without Origin/Fetch Metadata retain compatibility.
+      if (!['GET', 'HEAD', 'OPTIONS'].includes(req.method) && (sessionRoute || sessionId)) {
+        const origin = req.headers.origin;
+        const expectedOrigin = new URL(`${secureRequest ? 'https' : 'http'}://${req.headers.host || 'localhost'}`).origin;
+        if ((origin != null && origin !== expectedOrigin) || req.headers['sec-fetch-site'] === 'cross-site') {
+          return json(res, 403, { error: 'cross-origin session mutation denied' });
+        }
+      }
+
       const fields = url.searchParams.get('fields') || undefined;
       if ((req.method === 'GET' || req.method === 'HEAD') && staticAsset(res, pathname, req.method)) return;
       if (req.method === 'GET' && pathname === '/metrics') return metrics(res, state, src, gitSlots, gitTenantSlots, artifactSlots, requestSlots, server.secretBroker, server.writerLease);
@@ -562,9 +576,9 @@ export function createServer(src, { port = 8790, tls, host, trustProxy = false, 
           return loginPage(res, 403, `principal is not human: ${principal.type}`);
         }
 
-        if (!orgId || !projectId) {
-          if (wantsJson(req)) return json(res, 400, { error: 'orgId and projectId are required' });
-          return loginPage(res, 400, 'org and project are required');
+        if (![orgId, projectId].every(id => typeof id === 'string' && /^[A-Za-z0-9_-]{1,240}$/.test(id))) {
+          if (wantsJson(req)) return json(res, 400, { error: 'valid orgId and projectId are required' });
+          return loginPage(res, 400, 'valid organization and project IDs are required');
         }
         const membership = typeof src.getOrgMembershipAsync === 'function'
           ? await src.getOrgMembershipAsync(orgId, principal.id)
@@ -586,7 +600,7 @@ export function createServer(src, { port = 8790, tls, host, trustProxy = false, 
         const session = typeof src.createHumanSessionAsync === 'function'
           ? await src.createHumanSessionAsync({ principalId: principal.id, orgId, projectId, allowed })
           : src.createHumanSession({ principalId: principal.id, orgId, projectId, allowed });
-        const headers = { 'Set-Cookie': sessionHeaders(session), 'Content-Type': 'application/json' };
+        const headers = { 'Set-Cookie': sessionHeaders(session, secureRequest), 'Content-Type': 'application/json' };
 
         if (wantsHtml(req)) {
           headers.Location = `/o/${encodeURIComponent(orgId)}/p/${encodeURIComponent(projectId)}`;
@@ -606,7 +620,7 @@ export function createServer(src, { port = 8790, tls, host, trustProxy = false, 
           if (typeof src.revokeHumanSessionAsync === 'function') await src.revokeHumanSessionAsync(sessionId);
           else src.revokeHumanSession(sessionId);
         }
-        const cookie = clearSessionHeader();
+        const cookie = clearSessionHeader(secureRequest);
         if (wantsHtml(req)) {
           res.writeHead(303, { Location: '/login', 'Set-Cookie': cookie });
           return res.end();
@@ -833,9 +847,10 @@ export function createServer(src, { port = 8790, tls, host, trustProxy = false, 
             if (!auth.ok) return loginPage(res, auth.status, auth.error);
             await src.makeDecisionAsync({ orgId, projectId, changeId, decision: body.decision, decider: auth.cap.principalId, reasoning: body.reasoning || '' });
           } else if (action === 'evidence') {
-            const g = await guard(src, req, ACTIONS.submit_evidence, { org: orgId, project: projectId, work: workId });
-            if (g) return loginPage(res, g.status, g.body.error);
-            await src.addEvidenceAsync({ orgId, projectId, changeId, type: body.type, claim: body.claim, producer: body.producer || 'web', subject: body.subject || 'web', result: typeof body.result === 'string' ? JSON.parse(body.result || '{}') : body.result || {} });
+            const credential = await sessionCredential(src, req);
+            const auth = await authorizeRequestAsync(src.capabilities, req, ACTIONS.submit_evidence, { org: orgId, project: projectId, work: workId, credential });
+            if (!auth.ok) return loginPage(res, auth.status, auth.error);
+            await src.addEvidenceAsync({ orgId, projectId, changeId, type: body.type, claim: body.claim, producer: auth.cap.principalId, subject: body.subject || 'web', result: typeof body.result === 'string' ? JSON.parse(body.result || '{}') : body.result || {} });
           } else if (action === 'evaluate') {
             const g = await guard(src, req, ACTIONS.submit_evidence, { org: orgId, project: projectId, work: workId });
             if (g) return loginPage(res, g.status, g.body.error);
@@ -1443,12 +1458,11 @@ export function createServer(src, { port = 8790, tls, host, trustProxy = false, 
               : authorizeRequest(src.capabilities, req, ACTIONS.start_session, { org: orgId, project: projectId, work: workId, credential });
             if (!auth.ok) return json(res, auth.status, { error: auth.error });
             const body = await readBody(req, maxJsonBodyBytes);
-            const principalId = auth.cap.principalId;
-            const s = await src.startSessionAsync({ orgId, projectId, workId, principalId, environment: body.environment, baseCommit: body.baseCommit });
-            // Issue a session-scoped capability (temporary session identity):
-            // bounded to this org/project/work, expiring, denied accept/policy.
-            const cap = await src.issueSessionCapabilityAsync({ orgId, projectId, workId, principalId });
-            return json(res, 201, { ...s, capability: cap });
+            const session = await src.startSessionWithCapabilityAsync({
+              orgId, projectId, workId, principalId: auth.cap.principalId,
+              environment: body.environment, baseCommit: body.baseCommit, parentCapability: auth.cap,
+            });
+            return json(res, 201, session);
           }
 
           if (wrest === '/context' && req.method === 'GET') {
@@ -1469,10 +1483,11 @@ export function createServer(src, { port = 8790, tls, host, trustProxy = false, 
           }
 
           if (wrest === '/changes' && req.method === 'POST') {
-            const g = await guard(src, req, ACTIONS.submit_change, { org: orgId, project: projectId, work: workId });
-            if (g) return json(res, g.status, g.body);
+            const credential = await sessionCredential(src, req);
+            const auth = await authorizeRequestAsync(src.capabilities, req, ACTIONS.submit_change, { org: orgId, project: projectId, work: workId, credential });
+            if (!auth.ok) return json(res, auth.status, { error: auth.error });
             const body = await readBody(req, maxJsonBodyBytes);
-            const c = await src.submitChangeAsync({ orgId, projectId, workId, sessionId: body.sessionId, baseCommit: body.baseCommit, headCommit: body.headCommit, repositories: body.repositories, repositoryChanges: body.repositoryChanges });
+            const c = await src.submitChangeAsync({ orgId, projectId, workId, authenticatedPrincipalId: auth.cap.principalId, sessionId: body.sessionId, baseCommit: body.baseCommit, headCommit: body.headCommit, repositories: body.repositories, repositoryChanges: body.repositoryChanges });
             return json(res, 201, c);
           }
         }
@@ -1492,10 +1507,11 @@ export function createServer(src, { port = 8790, tls, host, trustProxy = false, 
           }
 
           if (crest === '/evidence' && req.method === 'POST') {
-            const g = await guard(src, req, ACTIONS.submit_evidence, { org: orgId, project: projectId, work: workId });
-            if (g) return json(res, g.status, g.body);
+            const credential = await sessionCredential(src, req);
+            const auth = await authorizeRequestAsync(src.capabilities, req, ACTIONS.submit_evidence, { org: orgId, project: projectId, work: workId, credential });
+            if (!auth.ok) return json(res, auth.status, { error: auth.error });
             const body = await readBody(req, maxJsonBodyBytes);
-            const e = await src.addEvidenceAsync({ ...body, orgId, projectId, changeId });
+            const e = await src.addEvidenceAsync({ ...body, orgId, projectId, changeId, producer: auth.cap.principalId });
             return json(res, 201, e);
           }
 
