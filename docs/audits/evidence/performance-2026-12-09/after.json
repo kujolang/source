@@ -1,0 +1,89 @@
+{
+  "resolve": {
+    "medianMs": 18.15,
+    "samplesMs": [
+      21.09,
+      18.15,
+      15.55,
+      33.89,
+      41.51,
+      10.86,
+      9.07
+    ],
+    "id": "R3000",
+    "hydrated": 1
+  },
+  "projectPage": {
+    "medianMs": 255.96,
+    "samplesMs": [
+      278.19,
+      255.96,
+      193.58,
+      173.06,
+      218.99,
+      272.4,
+      353.61
+    ],
+    "prepares": 7,
+    "cards": 3000,
+    "sha256": "3f5860039f6e4fc9b7504620730df78a1759a3b9f533c92c87af81fce7911848"
+  },
+  "visibility": {
+    "medianMs": 109.59,
+    "samplesMs": [
+      76.88,
+      157.08,
+      85.4,
+      120.65,
+      87.19,
+      109.59,
+      121.23
+    ],
+    "prepares": 9,
+    "sha256": "9d4a232c30320d482ef826705c7970ea1699938b3f4c810df0ffd73c541ad069"
+  },
+  "gitPage": {
+    "medianMs": 41.59,
+    "samplesMs": [
+      40.69,
+      38.69,
+      41.59,
+      38.98,
+      50.67,
+      62.68,
+      46.85
+    ],
+    "synchronousReads": 0,
+    "sha256": "d166363907185750516a5827c84cdfad5e858964fcf3c55e329a6bcdc8416f17"
+  },
+  "assembly": {
+    "medianMs": 231.99,
+    "samplesMs": [
+      314.09,
+      299.51,
+      230.44,
+      244.49,
+      231.99,
+      174.77,
+      209.81
+    ],
+    "checks": 25,
+    "accepted": 24,
+    "risks": 276,
+    "sha256": "2772c4971ffc314f733b7e73d44725506e6c86bc1b791d736164dbc1341f08d4"
+  },
+  "gitFraming": {
+    "medianMs": 2.51,
+    "samplesMs": [
+      2.45,
+      2.46,
+      4.74,
+      2.51,
+      3.61,
+      2.84,
+      2.21
+    ],
+    "concatenatedBytes": 4595,
+    "sha256": "a7e290366635877f698fe9b8c144b4e4583fb78d294768fbc606152afafdac18"
+  }
+}
