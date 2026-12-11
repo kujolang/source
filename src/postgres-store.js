@@ -1669,46 +1669,44 @@ class PostgresStore {
   }
 
   async completeJobAsync({ id, workerId, leaseToken, result = null }) {
-    if (!leaseToken) throw new Error('leaseToken is required');
-    const rows = await this._runJsonCommandAsync(`
-      WITH updated AS (
-        UPDATE ${this._qualified('jobs')}
-        SET status = 'completed', result = ${toJson(result)}, leased_until = NULL,
-            worker_id = NULL, lease_token = NULL, updated_at = NOW()
-        WHERE id = ${escapeSqlLiteral(id)} AND status = 'leased' AND worker_id = ${escapeSqlLiteral(workerId)} AND lease_token = ${escapeSqlLiteral(leaseToken)} AND leased_until > clock_timestamp()
-        RETURNING id
-      ) SELECT COALESCE(json_agg(row_to_json(updated)), '[]'::json)::text AS rows FROM updated
-    `);
-    return Boolean(rows[0]);
+    return Boolean(await this._mutateLeasedJobAsync({ id, workerId, leaseToken }, `
+      status = 'completed', result = ${toJson(result)}, leased_until = NULL,
+      worker_id = NULL, lease_token = NULL`, 'id'));
   }
 
   async failJobAsync({ id, workerId, leaseToken, error, retryDelayMs = 1_000, maxAttempts = 5 }) {
-    if (!leaseToken) throw new Error('leaseToken is required');
     const delay = Math.min(86_400_000, Math.max(0, Math.trunc(retryDelayMs)));
     const attempts = Math.min(100, Math.max(1, Math.trunc(maxAttempts)));
-    const rows = await this._runJsonCommandAsync(`
-      WITH updated AS (
-        UPDATE ${this._qualified('jobs')}
-        SET status = CASE WHEN attempts >= max_attempts OR attempts >= ${attempts} THEN 'failed' ELSE 'queued' END,
-            available_at = CASE WHEN attempts >= max_attempts OR attempts >= ${attempts} THEN available_at ELSE NOW() + (${delay} * INTERVAL '1 millisecond') END,
-            leased_until = NULL, worker_id = NULL, lease_token = NULL,
-            last_error = ${escapeSqlLiteral(String(error || 'job failed'))}, updated_at = NOW()
-        WHERE id = ${escapeSqlLiteral(id)} AND status = 'leased' AND worker_id = ${escapeSqlLiteral(workerId)} AND lease_token = ${escapeSqlLiteral(leaseToken)} AND leased_until > clock_timestamp()
-        RETURNING id, status, attempts
-      ) SELECT COALESCE(json_agg(row_to_json(updated)), '[]'::json)::text AS rows FROM updated
-    `);
-    return rows[0] || null;
+    const exhausted = `attempts >= max_attempts OR attempts >= ${attempts}`;
+    return this._mutateLeasedJobAsync({ id, workerId, leaseToken }, `
+      status = CASE WHEN ${exhausted} THEN 'failed' ELSE 'queued' END,
+      available_at = CASE WHEN ${exhausted} THEN available_at ELSE clock_timestamp() + (${delay} * INTERVAL '1 millisecond') END,
+      leased_until = NULL, worker_id = NULL, lease_token = NULL,
+      last_error = ${escapeSqlLiteral(String(error || 'job failed'))}`, 'id, status, attempts');
   }
 
   async extendJobAsync({ id, workerId, leaseToken, leaseMs = 30_000 }) {
-    if (!leaseToken) throw new Error('leaseToken is required');
     const safeLease = Math.min(86_400_000, Math.max(1, Math.trunc(leaseMs)));
+    return this._mutateLeasedJobAsync({ id, workerId, leaseToken },
+      `leased_until = clock_timestamp() + (${safeLease} * INTERVAL '1 millisecond')`, 'id, leased_until');
+  }
+
+  async _mutateLeasedJobAsync({ id, workerId, leaseToken }, assignments, returning) {
+    if (!leaseToken) throw new Error('leaseToken is required');
+    const jobs = this._qualified('jobs');
+    // Lock by ownership first. Evaluate expiry on the locked tuple so time
+    // spent waiting for a concurrent mutation counts against the lease.
     const rows = await this._runJsonCommandAsync(`
-      WITH updated AS (
-        UPDATE ${this._qualified('jobs')}
-        SET leased_until = NOW() + (${safeLease} * INTERVAL '1 millisecond'), updated_at = NOW()
-        WHERE id = ${escapeSqlLiteral(id)} AND status = 'leased' AND worker_id = ${escapeSqlLiteral(workerId)} AND lease_token = ${escapeSqlLiteral(leaseToken)} AND leased_until > clock_timestamp()
-        RETURNING id, leased_until
+      WITH owned AS MATERIALIZED (
+        SELECT id, leased_until FROM ${jobs}
+        WHERE id = ${escapeSqlLiteral(id)} AND status = 'leased'
+          AND worker_id = ${escapeSqlLiteral(workerId)} AND lease_token = ${escapeSqlLiteral(leaseToken)}
+        FOR UPDATE
+      ), updated AS (
+        UPDATE ${jobs}
+        SET ${assignments}, updated_at = clock_timestamp()
+        WHERE id = (SELECT id FROM owned WHERE leased_until > clock_timestamp())
+        RETURNING ${returning}
       ) SELECT COALESCE(json_agg(row_to_json(updated)), '[]'::json)::text AS rows FROM updated
     `);
     return rows[0] || null;

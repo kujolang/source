@@ -169,8 +169,10 @@ export class SourceWorker {
       if (typeof handler !== 'function') throw new Error(`no handler registered for job kind: ${job.kind}`);
       const renewDeadline = (expiresAt) => {
         clearTimeout(leaseDeadline);
-        const remaining = Date.parse(expiresAt) - Date.now();
-        const delay = Number.isFinite(remaining) ? Math.max(0, Math.min(remaining, this.leaseMs)) : this.leaseMs;
+        const expires = expiresAt instanceof Date ? expiresAt.getTime() : Date.parse(expiresAt);
+        const remaining = expires - Date.now();
+        if (remaining <= 0) throw new Error('worker lease heartbeat deadline exceeded');
+        const delay = Number.isFinite(remaining) ? Math.min(remaining, this.leaseMs) : this.leaseMs;
         leaseDeadline = setTimeout(() => {
           const error = new Error('worker lease heartbeat deadline exceeded');
           controller.abort(error);

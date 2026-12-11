@@ -315,6 +315,19 @@ test('completion rejection is visible and never counted as successful execution'
   assert.match(worker.lastError.message, /completion rejected/);
 });
 
+test('worker skips a job whose claim is already expired when delivered', async () => {
+  const operations = [];
+  const worker = new SourceWorker({ workerId: 'expired', queue: {
+    complete: async () => operations.push('complete'),
+    extend: async () => operations.push('extend'),
+    fail: async () => operations.push('fail'),
+  }, handlers: { work: async () => operations.push('execute') } });
+  await worker._runJob({ id: 'stale', kind: 'work', leaseToken: 'old', leasedUntil: new Date(0) });
+  assert.deepEqual(operations, ['fail']);
+  assert.equal(worker.metrics().completed, 0);
+  assert.match(worker.lastError.message, /deadline exceeded/);
+});
+
 test('a hanging heartbeat cannot extend execution beyond the local lease deadline', async () => {
   let signal;
   const worker = new SourceWorker({ workerId: 'hung-heartbeat', leaseMs: 15, queue: {

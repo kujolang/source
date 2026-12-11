@@ -31,6 +31,21 @@ test('durable queue rejects conflicting replays and returns original scheduling 
   assert.ok(same.every(job => job.id === first.id && job.status === 'deduplicated'));
 });
 
+test('lease renewal measures the new interval from renewal time inside a transaction', { skip: !dsn }, async t => {
+  const { store, scope } = await fixture(t);
+  const { id } = await store.enqueueJobAsync({ ...scope, kind: 'test' });
+  const [job] = await store.claimJobsAsync({ workerId: 'worker' });
+  const ownership = { id, workerId: 'worker', leaseToken: job.leaseToken };
+  await store.transactionAsync(async () => {
+    // Clock time advances while Postgres transaction time stays fixed.
+    await store._runAsync('SELECT pg_sleep(0.05)');
+    const before = await store._runAsync("SELECT extract(epoch FROM clock_timestamp() + interval '10 seconds') * 1000");
+    const renewed = await store.extendJobAsync({ ...ownership, leaseMs: 10_000 });
+    assert.ok(Date.parse(renewed.leased_until) >= Math.floor(Number(before)));
+  });
+  assert.equal(await store.completeJobAsync(ownership), true);
+});
+
 test('durable queue never coerces or truncates idempotency keys', { skip: !dsn }, async t => {
   const { store, scope } = await fixture(t);
   for (const dedupeKey of [{ a: 1 }, [], 12, '', 'x'.repeat(241)]) {
