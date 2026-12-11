@@ -209,9 +209,12 @@ npm run replicate:git -- \
   --concurrency 8
 ```
 
-Replication is resumable per repository and uses Git's mirror refspec, so
-branches, tags, deletions, and objects are reconciled without loading packfiles
-into Node memory. The job refuses target-only or divergent refs by default,
+Replication transfers Git objects for the sampled refs before validating and
+updating each repository. The ref transaction aborts if a ref it would change
+has moved at the peer since it was read. Git handles packfiles outside Node.
+An authorized deletion that frees a conflicting parent or child ref name
+commits first. If the next phase fails, rerun the mirror to finish the update.
+The job refuses target-only or divergent refs by default,
 which prevents a one-way mirror from silently destroying a peer's write; use
 `--allow-deletions` or `--force` only for an intentional reconciliation.
 This replicates Git source state; Postgres metadata still requires its own

@@ -204,8 +204,9 @@ See the deployment document for backup replication and recovery procedures.
 Git roots can be replicated to an independent peer with bounded, resumable
 mirror jobs: `npm run replicate:git -- --source-root "$SOURCE_GIT_ROOT"
 --target-root /srv/source-peer/git --concurrency 8`. Each repository is
-replicated independently with Git's mirror refspec, pruning deleted refs and
-running `git fsck`; rerunning after a peer outage is safe. Replication refuses
+replicated independently with a verified Git object transfer and conditional ref
+transactions. Each changed ref must still match the sampled peer state. Rerunning
+after a peer outage is safe. Replication refuses
 target-only or divergent refs by default so a peer write cannot be silently
 destroyed; use `--allow-deletions` or `--force` only during an intentional
 reconciliation operation.

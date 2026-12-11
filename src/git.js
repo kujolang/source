@@ -10,6 +10,22 @@ import { createHash } from 'node:crypto';
 import fs from 'node:fs';
 import path from 'node:path';
 
+// Operations must see the complete inventory or fail. Dirent checks skip
+// symlinks and stop traversal at each repository's object database.
+export async function findBareRepositories(root) {
+  const repositories = [];
+  async function visit(current) {
+    for (const entry of await fs.promises.readdir(current, { withFileTypes: true })) {
+      if (!entry.isDirectory()) continue;
+      const full = path.join(current, entry.name);
+      if (entry.name.endsWith('.git')) repositories.push(full);
+      else await visit(full);
+    }
+  }
+  await visit(path.resolve(root));
+  return repositories.sort();
+}
+
 // Server operations use repository-local Git state and explicit TLS trust
 // inputs without inheriting mutable Git selectors, hooks or credentials.
 export function sourceGitEnvironment() {

@@ -5,13 +5,14 @@
 // directory is promoted only after every archive and checksum is complete.
 
 import { createReadStream } from 'node:fs';
-import { access, mkdir, mkdtemp, readdir, readFile, rename, rm, stat, writeFile } from 'node:fs/promises';
+import { access, mkdir, mkdtemp, rename, rm, stat, writeFile } from 'node:fs/promises';
 import { constants as fsConstants } from 'node:fs';
 import path from 'node:path';
 import { createHash } from 'node:crypto';
 import { execFile } from 'node:child_process';
 import { promisify } from 'node:util';
 import { verifyBackup } from '../src/backup-verification.js';
+import { findBareRepositories } from '../src/git.js';
 
 const execFileAsync = promisify(execFile);
 
@@ -46,25 +47,9 @@ async function archiveRoot(root, destination, label) {
   return archive;
 }
 
-async function findGitRepos(root) {
-  const result = [];
-  async function visit(current) {
-    let entries;
-    try { entries = await readdir(current, { withFileTypes: true }); } catch { return; }
-    for (const entry of entries) {
-      if (!entry.isDirectory()) continue;
-      const full = path.join(current, entry.name);
-      if (entry.name.endsWith('.git')) result.push(full);
-      else await visit(full);
-    }
-  }
-  await visit(path.resolve(root));
-  return result;
-}
-
 async function verifyGit(root) {
-  for (const repo of await findGitRepos(root)) {
-    await execFileAsync('git', ['-C', repo, 'fsck', '--full', '--no-reflogs'], { maxBuffer: 4 * 1024 * 1024 });
+  for (const repo of await findBareRepositories(root)) {
+    await execFileAsync('git', ['--no-replace-objects', '-C', repo, 'fsck', '--full', '--no-reflogs', '--no-dangling'], { maxBuffer: 4 * 1024 * 1024 });
   }
 }
 

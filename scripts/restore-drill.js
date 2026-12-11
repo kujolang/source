@@ -1,13 +1,14 @@
 #!/usr/bin/env node
 // Restore only into owned temporary roots/database. An optional operator-owned
 // callback can validate application invariants before successful cleanup.
-import { mkdir, mkdtemp, readdir, rm, copyFile, writeFile, access } from 'node:fs/promises';
+import { mkdir, mkdtemp, rm, copyFile, writeFile, access } from 'node:fs/promises';
 import os from 'node:os';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { execFile } from 'node:child_process';
 import { promisify } from 'node:util';
 import { readBackupManifest, verifyBackup } from '../src/backup-verification.js';
+import { findBareRepositories } from '../src/git.js';
 const exec = promisify(execFile);
 const options = { timeout: 120000, maxBuffer: 16 * 1024 * 1024 };
 async function databaseCommand(command, args) {
@@ -20,20 +21,6 @@ function databaseUrl(dsn, database) {
   if (!['postgres:', 'postgresql:'].includes(url.protocol)) throw new Error('database URL must use PostgreSQL');
   url.pathname = `/${database}`;
   return url.toString();
-}
-
-async function findGitRepos(root) {
-  const repos = [];
-  async function visit(current) {
-    for (const entry of await readdir(current, { withFileTypes: true })) {
-      if (!entry.isDirectory()) continue;
-      const full = path.join(current, entry.name);
-      if (entry.name.endsWith('.git')) repos.push(full);
-      else await visit(full);
-    }
-  }
-  await visit(root);
-  return repos;
 }
 
 export async function restoreDrill({ backup, dsn, validateRestored } = {}) {
@@ -59,11 +46,11 @@ export async function restoreDrill({ backup, dsn, validateRestored } = {}) {
     for (const [name, destination] of [['data.tar.gz', dataParent], ['git.tar.gz', gitParent]]) {
       if (manifest.files.some(item => item.name === name)) await exec('tar', ['-xzf', path.join(snapshot, name), '-C', destination, '--no-same-owner', '--no-same-permissions'], options);
     }
-    const gitRepos = await findGitRepos(gitRoot);
+    const gitRepos = await findBareRepositories(gitRoot);
     for (const repo of gitRepos) {
       try { await access(path.join(repo, 'objects', 'info', 'alternates')); throw new Error('restored Git repository depends on external alternate object storage'); }
       catch (error) { if (error.code !== 'ENOENT') throw error; }
-      await exec('git', ['--no-replace-objects', '-C', repo, 'fsck', '--full', '--no-reflogs'], options);
+      await exec('git', ['--no-replace-objects', '-C', repo, 'fsck', '--full', '--no-reflogs', '--no-dangling'], options);
     }
     if (manifest.database) {
       await databaseCommand('createdb', ['--maintenance-db', maintenanceDsn, databaseName]);
