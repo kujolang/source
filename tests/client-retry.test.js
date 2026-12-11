@@ -80,6 +80,14 @@ test('server marks throttled submit before mutation and client waits for admissi
   assert.equal(events[0].delayMs, 1000);
 });
 
+test('submit keeps the HTTP error status when the JSON body has no error string', async () => {
+  for (const body of [null, [], { error: { detail: 'unusable' } }]) {
+    await assert.rejects(submitRequest('https://source.invalid/submit', { method: 'POST' }, {
+      fetchImpl: async () => Response.json(body, { status: 502 }),
+    }), { message: 'submit failed (502)' });
+  }
+});
+
 test('Git failure diagnostics retain safe process facts without stderr, argv or arbitrary fields', async () => {
   const secret = 'secret-fixture-token';
   for (const input of [

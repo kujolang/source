@@ -54,7 +54,7 @@ export async function submitRequest(url, options, { retry = new ClientRetry(), f
       await retry.wait('submit', response.headers.get('retry-after'));
       continue;
     }
-    if (!response.ok) throw new Error(body.error || `submit failed (${response.status})`);
+    if (!response.ok) throw new Error(typeof body?.error === 'string' && body.error ? body.error : `submit failed (${response.status})`);
     return body;
   }
 }

@@ -16,11 +16,23 @@ import { Source } from '../src/source.js';
 import { Store } from '../src/store.js';
 import { SqliteStore } from '../src/sqlite-store.js';
 import { PostgresStore } from '../src/postgres-store.js';
+import { nextIdAsync } from '../src/ids.js';
 import { seedRepo } from './helpers.js';
 
 function tmp() {
   return mkdtempSync(path.join(tmpdir(), 'source-store-'));
 }
+
+test('async metadata-only stores start missing ID counters at one', async () => {
+  const counters = new Map();
+  const store = {
+    getMetaAsync: async (key) => counters.get(key),
+    setMetaAsync: async (key, value) => counters.set(key, value),
+  };
+  assert.equal(await nextIdAsync(store, 'work'), 'W1');
+  assert.equal(await nextIdAsync(store, 'work'), 'W2');
+  assert.equal(await nextIdAsync(store, 'change'), 'C1');
+});
 
 const PG_DSN = process.env.SOURCE_TEST_DATABASE_URL;
 
