@@ -1,0 +1,67 @@
+{
+  "fixture": "rescan 12 unchanged bare repositories",
+  "baseline": [
+    {
+      "ms": 2150.4,
+      "gitInvocations": 132,
+      "fetches": 12,
+      "fsck": 12
+    },
+    {
+      "ms": 1958.02,
+      "gitInvocations": 132,
+      "fetches": 12,
+      "fsck": 12
+    },
+    {
+      "ms": 2025.18,
+      "gitInvocations": 132,
+      "fetches": 12,
+      "fsck": 12
+    },
+    {
+      "ms": 2345.46,
+      "gitInvocations": 132,
+      "fetches": 12,
+      "fsck": 12
+    },
+    {
+      "ms": 1913.28,
+      "gitInvocations": 132,
+      "fetches": 12,
+      "fsck": 12
+    }
+  ],
+  "implementation": [
+    {
+      "ms": 1391.9,
+      "gitInvocations": 72,
+      "fetches": 0,
+      "fsck": 12
+    },
+    {
+      "ms": 1388.54,
+      "gitInvocations": 72,
+      "fetches": 0,
+      "fsck": 12
+    },
+    {
+      "ms": 1084.99,
+      "gitInvocations": 72,
+      "fetches": 0,
+      "fsck": 12
+    },
+    {
+      "ms": 1214.18,
+      "gitInvocations": 72,
+      "fetches": 0,
+      "fsck": 12
+    },
+    {
+      "ms": 1524.87,
+      "gitInvocations": 72,
+      "fetches": 0,
+      "fsck": 12
+    }
+  ]
+}
