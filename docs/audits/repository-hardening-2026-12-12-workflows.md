@@ -23,6 +23,7 @@ The paired import probe uses one Git fixture for both revisions.
 | W03 | P1 | The Git subprocess used its general read limit even though the YAML parser accepted at most one million characters. This could capture an oversized file before rejecting it. | `src/git.js` accepts an opt-in subprocess byte cap. The import passes a 1,000,000-byte cap, and the adapter verifies its UTF-8 byte budget. A real Git fixture verifies no definition is created for an oversized file. |
 | W04 | P0 | A native workflow job ID was checked with an implicitly coercing regular expression. Dependency lookup kept its original type, creating inconsistent identity and dependency behavior. | `src/source.js` requires a safe string when creating a workflow with an explicit ID. Dispatch preserves the identity rules for stored definitions. Tests cover creation and legacy dependency resolution. |
 | W05 | P2 | GitHub step records missing a command or declaring more than one could silently produce ambiguous runner input. Diagnostics could also incorporate identifiers before validating them. | Validate the step shape and bounded identifiers during translation, preserving ordinary `run` and `uses` steps. |
+| W06 | P2 | The native HTTP telemetry regression could fail on macOS after receiving a complete 408 followed by a TCP reset. | Assert that the native response completed and that diagnostics observed its bytes and timeout. The fixture permits a reset after delivery and bounds its run time. |
 
 ## Paired evidence
 
@@ -75,7 +76,8 @@ Full GitHub Actions compatibility is outside the Source import contract.
 | Hosted deterministic and release CI on `d7fec4d` | 479 deterministic tests passed with 56 opt-in skips. All 44 scale tests, 45 live PostgreSQL fleet tests, 25 live integration tests, six Cloudflare tests, both demos and the two-container writer failover passed. [Run 49031240274](https://github.com/kujolang/source/actions/runs/49031240274) |
 | Follow-up compatibility change | Keeps the baseline dispatch semantics for stored job IDs. The new regression exercises a stored empty job ID and a dependent job referencing its positional ID. |
 | Local lint, whitespace and dependency checks | Passed. The root production dependency audit and Cloudflare dependency audit each reported zero vulnerabilities. |
-| Concurrent local suite attempts | The known native header timeout fixture returned `ECONNRESET`, also reproduced on the baseline. Two integration benchmark subprocesses exceeded their 80-second limits. Hosted CI passed the same tests. |
+| Concurrent local suite attempts | The native header timeout fixture returned `ECONNRESET` on the baseline and implementation. The corrected fixture passed three consecutive runs each on Node 22.23.4 and 26.12.1, plus the complete telemetry suite. Two local integration benchmark subprocesses and one recovery fixture exceeded their time limits. |
+| Hosted integration on `bba0d24`, first attempt | The keyed lost-response benchmark exited with status 1. A direct rerun of that benchmark passed three consecutive times against local PostgreSQL, each recovering exactly one dropped response. [Run 49031973027](https://github.com/kujolang/source/actions/runs/49031973027) |
 
 Reproduce the paired proof with two installed worktrees.
 

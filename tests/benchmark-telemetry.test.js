@@ -78,7 +78,7 @@ test('HTTP diagnostics preserve native parser rejection and bounded failure samp
   assert.ok(!JSON.stringify(report).includes('unknown-private-path'));
 });
 
-test('HTTP diagnostics observe native header timeout without suppressing its 408 response', async t => {
+test('HTTP diagnostics observe native header timeout without suppressing its 408 response', { timeout: 5000 }, async t => {
   const server = http.createServer({ headersTimeout: 50, requestTimeout: 1000, connectionsCheckingInterval: 10 });
   const telemetry = new HttpTelemetry(server);
   await new Promise(resolve => server.listen(0, '127.0.0.1', resolve));
@@ -87,13 +87,20 @@ test('HTTP diagnostics observe native header timeout without suppressing its 408
   let output = '';
   socket.on('data', bytes => { output += bytes; });
   socket.once('connect', () => socket.write('GET /private-secret HTTP/1.1\r\nHost: localhost\r\n'));
-  await new Promise((resolve, reject) => { socket.once('close', resolve); socket.once('error', reject); });
+  await new Promise((resolve, reject) => {
+    socket.once('close', resolve);
+    socket.once('error', error => {
+      // Some TCP stacks report a reset after delivering Node's native 408.
+      if (error.code !== 'ECONNRESET') reject(error);
+    });
+  });
   await sleep(10);
   assert.match(output, /^HTTP\/1.1 408/);
+  assert.ok(output.includes('\r\n\r\n'));
   const snapshot = telemetry.snapshot();
   assert.equal(snapshot.sockets.errors.ERR_HTTP_REQUEST_TIMEOUT, 1);
   assert.equal(snapshot.socketFailures[0].requestsObserved, 0);
-  assert.ok(snapshot.socketFailures[0].bytesRead > 0);
+  assert.equal(snapshot.socketFailures[0].bytesWritten, Buffer.byteLength(output));
   assert.equal(snapshot.sockets.active, 0);
   assert.ok(!JSON.stringify(snapshot).includes('private-secret'));
 });
