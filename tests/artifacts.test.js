@@ -8,6 +8,17 @@ import path from 'node:path';
 import { hybridFixture, runGit } from '../scripts/contest/lib/hybrid-fixture.js';
 import { artifactsBinding, ArtifactsBridge } from '../src/integrations/artifacts.js';
 
+test('Artifacts bridge cancels an unsuccessful response body', async () => {
+  let cancelled = false;
+  const body = new ReadableStream({ cancel() { cancelled = true; } });
+  const bridge = new ArtifactsBridge({
+    url: 'https://worker.example', secret: 'x'.repeat(32),
+    fetchImpl: async () => new Response(body, { status: 502 }),
+  });
+  await assert.rejects(bridge.request('/repos', {}), /Worker request failed/);
+  assert.equal(cancelled, true);
+});
+
 test('real Source review publishes through the Worker contract and independently clones canonical content', async (t) => {
   const f = await hybridFixture(); t.after(f.cleanup);
   const head = f.commit('# Accepted proposal\n');

@@ -119,7 +119,10 @@ export class ArtifactsBridge {
         headers: { Authorization: `Bearer ${this.secret}`, 'Content-Type': 'application/json' },
         body: JSON.stringify(body),
       });
-      if (!response.ok) throw new Error();
+      if (!response.ok) {
+        await response.body?.cancel();
+        throw new Error();
+      }
       // The Worker is operator-trusted, but bound its response before parsing.
       const reader = response.body.getReader(); let text = ''; let size = 0;
       const decoder = new TextDecoder();
