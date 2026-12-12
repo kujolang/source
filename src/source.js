@@ -1749,25 +1749,29 @@ export class Source {
     return `${this._projectRel(orgId, projectId)}/workflows/${workflowId}.json`;
   }
 
-  _validateWorkflow({ name, triggers, jobs }) {
+  _validateWorkflow({ name, triggers, jobs }, { legacyJobIds = false } = {}) {
     if (typeof name !== 'string' || name.length < 1 || name.length > 160) throw new Error('workflow name must be 1-160 characters');
     if (!Array.isArray(triggers) || triggers.length < 1 || triggers.length > 32 || triggers.some((event) => typeof event !== 'string' || !/^[A-Za-z0-9_.:-]{1,120}$/.test(event))) {
       throw new Error('workflow triggers must contain 1-32 safe event names');
     }
     if (!Array.isArray(jobs) || jobs.length < 1 || jobs.length > 100) throw new Error('workflow jobs must contain 1-100 steps');
-    const jobIdList = jobs.map((job, index) => job?.payload?.jobId ?? String(index));
+    const jobIdList = jobs.map((job, index) => {
+      const jobId = job?.payload?.jobId;
+      return legacyJobIds ? (jobId || String(index)) : (jobId ?? String(index));
+    });
     const jobIds = new Set(jobIdList);
     if (jobIds.size !== jobIdList.length) throw new Error('workflow job IDs must be unique');
     const edges = new Map();
     for (const [index, job] of jobs.entries()) {
       if (!job || typeof job.kind !== 'string' || !/^[A-Za-z0-9_.:-]{1,120}$/.test(job.kind)) throw new Error('workflow job kinds must be safe event names');
-      if (typeof jobIdList[index] !== 'string' || !/^[A-Za-z0-9_.:-]{1,120}$/.test(jobIdList[index])) throw new Error('workflow job IDs must be safe event names');
+      const jobId = jobIdList[index];
+      if ((!legacyJobIds && typeof jobId !== 'string') || !/^[A-Za-z0-9_.:-]{1,120}$/.test(jobId)) throw new Error('workflow job IDs must be safe event names');
       assertJsonBudget(job.payload ?? {}, { maxBytes: 16 * 1024, label: 'workflow job payload' });
       const needs = job.payload?.needs == null ? [] : Array.isArray(job.payload.needs) ? job.payload.needs : [job.payload.needs];
       if (needs.length > 100 || needs.some((dependency) => typeof dependency !== 'string' || !jobIds.has(dependency))) {
         throw new Error(`workflow job dependencies are invalid at index ${index}`);
       }
-      edges.set(jobIdList[index], needs);
+      edges.set(jobId, needs);
     }
     const visiting = new Set();
     const visited = new Set();
@@ -1864,7 +1868,7 @@ export class Source {
         : await this.listWorkflowsAsync(orgId, projectId, { cursor, limit: 1000 });
       for (const workflow of page) {
         if (!workflow.enabled || !workflow.triggers.includes(event)) continue;
-        this._validateWorkflow(workflow);
+        this._validateWorkflow(workflow, { legacyJobIds: true });
         dispatchedJobCount += workflow.jobs.length;
         if (dispatchedJobCount > safeMaxWorkflowJobs) throw new Error('workflow dispatch fanout exceeds configured limit');
         workflows.push(workflow);
@@ -1877,7 +1881,7 @@ export class Source {
     return this._asyncTransaction(async () => {
       const runs = [];
       for (const workflow of workflows) {
-        const jobKeys = new Map(workflow.jobs.map((definition, step) => [definition.payload?.jobId ?? String(step), workflowJobKey(orgId, projectId, workflow.id, resolvedEventId, step)]));
+        const jobKeys = new Map(workflow.jobs.map((definition, step) => [definition.payload?.jobId || String(step), workflowJobKey(orgId, projectId, workflow.id, resolvedEventId, step)]));
         const definitions = workflow.jobs.map((definition, step) => ({
             kind: definition.kind,
             payload: { workflowId: workflow.id, workflowVersion: workflow.version, event, eventId: resolvedEventId, step, input: payload, parameters: definition.payload },

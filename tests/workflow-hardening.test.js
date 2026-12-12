@@ -40,6 +40,17 @@ test('native workflow job IDs must be strings with safe names', () => {
   ] }));
 });
 
+test('dispatch keeps the positional ID fallback for existing workflow records', async () => {
+  const src = source({ enqueueJobsAsync: async ({ jobs }) => jobs, audit: () => {} });
+  src.getWorkflowAsync = async () => ({ ...workflow('WF1'), jobs: [
+    { kind: 'test', payload: { jobId: '' } },
+    { kind: 'test', payload: { needs: ['0'] } },
+  ] });
+  const result = await src.dispatchWorkflowAsync({ orgId: 'O1', projectId: 'P1', workflowId: 'WF1', event: 'push' });
+  const [first, dependent] = result.workflows[0].jobs;
+  assert.deepEqual(dependent.dependsOn, [first.dedupeKey]);
+});
+
 test('dispatch rejects aggregate fanout before enqueueing any workflow', async () => {
   let queued = 0;
   const src = source({ enqueueJobsAsync: async ({ jobs }) => { queued += jobs.length; return jobs; } });
