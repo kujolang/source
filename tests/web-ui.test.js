@@ -2,6 +2,10 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 import { startServer } from '../src/api.js';
 import { freshSource, seedRepo } from './helpers.js';
+import { execFileSync } from 'node:child_process';
+import { writeFileSync } from 'node:fs';
+import path from 'node:path';
+import { renderBlobAsync, renderCommitAsync, renderRepositoryAsync } from '../src/web.js';
 
 test('local management UI covers repositories, workflows, runs, and settings', async () => {
   const { src, org, project } = freshSource();
@@ -102,7 +106,60 @@ test('local management UI covers repositories, workflows, runs, and settings', a
     const actionPage = await fetch(`${base}/o/${org.id}/p/${project.id}/actions/${workflowId}`, { headers });
     assert.equal(actionPage.status, 200);
     assert.match(await actionPage.text(), /Run workflow/);
+    const workflowReader = src.capabilities.issue({
+      principalId: 'U1', scope: { org: org.id, project: project.id }, allowed: ['read_workflows'],
+    });
+    src.jobs.recent = async () => { assert.fail('workflow definition view must not query jobs without read_jobs'); };
+    const definitionOnly = await fetch(`${base}/o/${org.id}/p/${project.id}/actions/${workflowId}`, {
+      headers: { Authorization: `Bearer ${workflowReader.credential}` },
+    });
+    assert.equal(definitionOnly.status, 200);
+    assert.doesNotMatch(await definitionOnly.text(), /Runs and logs/);
   } finally {
     await new Promise((resolve) => server.close(resolve));
   }
+});
+
+test('repository browser reads files and history against one resolved commit', async () => {
+  const snapshot = 'a'.repeat(40);
+  const calls = [];
+  const src = { getRepositoryGitAsync: async () => ({
+    repo: { id: 'R1', name: 'docs', defaultBranch: 'main' },
+    git: {
+      listBranchesAsync: async () => [],
+      resolveBrowseCommitAsync: async (ref) => { assert.equal(ref, 'main'); return snapshot; },
+      listCommitsAsync: async (ref) => { calls.push(ref); return []; },
+      listTreeAsync: async (ref) => { calls.push(ref); return []; },
+    },
+  }) };
+  const page = await renderRepositoryAsync(src, 'O1', 'P1', 'R1', 'main');
+  assert.deepEqual(calls, [snapshot, snapshot]);
+  assert.match(page, new RegExp(snapshot));
+});
+
+test('browser previews retain inline code, label large and binary files, and preserve Git blobs', async () => {
+  const { src, org, project } = freshSource();
+  const { repo, work } = seedRepo(src, org.id, project.id);
+  const git = (...args) => execFileSync('git', ['-C', work, ...args], { stdio: 'pipe' });
+  const text = '`[literal](/docs)` and **`command`** and [Guide](/docs)';
+  const large = 'line\n'.repeat(5000);
+  writeFileSync(path.join(work, 'notes..md'), text);
+  writeFileSync(path.join(work, 'lines.txt'), large);
+  writeFileSync(path.join(work, 'big.txt'), 'a'.repeat(256 * 1024 + 1));
+  writeFileSync(path.join(work, 'image.bin'), Buffer.from([0, 255, 2]));
+  git('add', '.');
+  git('commit', '-m', 'browser previews');
+  git('push', 'origin', 'HEAD:main');
+  const preview = (name) => renderBlobAsync(src, org.id, project.id, repo.id, 'main', name);
+  const notes = await preview('notes..md');
+  assert.match(notes, /<code>\[literal\]\(\/docs\)<\/code>/);
+  assert.match(notes, /<strong><code>command<\/code><\/strong>/);
+  assert.match(notes, /<a href="\/docs">Guide<\/a>/);
+  assert.match(await preview('lines.txt'), /exceeds the browser preview limit/);
+  assert.match(await preview('big.txt'), /exceeds the browser preview limit/);
+  assert.match(await preview('image.bin'), /Binary file/);
+  const head = git('rev-parse', 'HEAD').toString().trim();
+  assert.match(await renderCommitAsync(src, org.id, project.id, repo.id, head), /Diff exceeds the browser preview limit/);
+  const { git: repository } = await src.getRepositoryGitAsync(org.id, project.id, repo.id);
+  assert.equal(await repository.showFileAsync('main', 'lines.txt'), large);
 });

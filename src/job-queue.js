@@ -61,6 +61,11 @@ export class JobQueue {
     return this.store.listJobsAsync({ orgId, projectId, workId, cursor, limit });
   }
 
+  async recent({ orgId, projectId, workflowId = null }) {
+    if (typeof this.store.listRecentJobsAsync !== 'function') return [];
+    return this.store.listRecentJobsAsync({ orgId, projectId, workflowId });
+  }
+
   async count({ orgId, projectId }) {
     if (typeof this.store.countJobsAsync !== 'function') throw new Error('durable job queue requires a Postgres-backed store');
     return this.store.countJobsAsync({ orgId, projectId });

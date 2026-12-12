@@ -701,13 +701,15 @@ export function createServer(src, { port = 8790, tls, host, trustProxy = false, 
         if (req.method === 'GET' && managementPath === 'actions') {
           const g = await guard(src, req, ACTIONS.read_workflows, { org: orgId, project: projectId });
           if (g) return loginPage(res, g.status, g.body.error);
-          return html(res, 200, await renderActionsAsync(src, orgId, projectId));
+          const includeJobs = !(await guard(src, req, ACTIONS.read_jobs, { org: orgId, project: projectId }));
+          return html(res, 200, await renderActionsAsync(src, orgId, projectId, { includeJobs }));
         }
         const actionDetail = managementPath.match(/^actions\/([^/]+)$/);
         if (req.method === 'GET' && actionDetail) {
           const g = await guard(src, req, ACTIONS.read_workflows, { org: orgId, project: projectId });
           if (g) return loginPage(res, g.status, g.body.error);
-          return html(res, 200, await renderActionDetailAsync(src, orgId, projectId, actionDetail[1]));
+          const includeJobs = !(await guard(src, req, ACTIONS.read_jobs, { org: orgId, project: projectId }));
+          return html(res, 200, await renderActionDetailAsync(src, orgId, projectId, actionDetail[1], { includeJobs }));
         }
         if (req.method === 'GET' && managementPath === 'settings') {
           const g = await guard(src, req, ACTIONS.read_source, { org: orgId, project: projectId });

@@ -139,12 +139,12 @@ export async function renderIndexAsync(src, orgId) {
 export async function renderProjectAsync(src, orgId, projectId) {
   const p = await src.getProjectAsync(orgId, projectId);
   if (!p) return page('Not found', '<h1>Not found</h1>');
-  const [work, changes, workflows] = await Promise.all([
+  const [work, changes, workflows, repositories] = await Promise.all([
     src.listWorkAsync(orgId, projectId, { limit: 1_000 }),
     src.listChangesAsync(orgId, projectId, { limit: 1_000 }),
-    src.listWorkflowsAsync(orgId, projectId, { limit: 1000 }),
+    src.listWorkflowsAsync(orgId, projectId, { limit: 5 }),
+    src.getRepositoriesAsync(orgId, projectId, p.repositories || []),
   ]);
-  const repositories = await src.getRepositoriesAsync(orgId, projectId, p.repositories || []);
   const repoCards = repositories.filter(Boolean).map((repo) => `<article class="sk-card source-repo-card"><div class="source-repo-card__top"><div><p class="source-eyebrow">Repository</p><h3><a href="/o/${esc(orgId)}/p/${esc(projectId)}/r/${esc(repo.id)}/tree/${encodeURIComponent(repo.defaultBranch)}">${esc(repo.name)}</a></h3></div><span class="sk-badge">${icon('lock')}${esc(repo.visibility)}</span></div><p class="sk-muted">${icon('branch')} Default branch <code>${esc(repo.defaultBranch)}</code></p><code class="source-clone-url">/git/${esc(orgId)}/${esc(projectId)}/${esc(repo.id)}.git</code><div class="sk-cluster source-card-actions"><a class="sk-button" href="/o/${esc(orgId)}/p/${esc(projectId)}/r/${esc(repo.id)}/tree/${encodeURIComponent(repo.defaultBranch)}">${icon('folder')} Browse files</a><a class="sk-button" data-variant="secondary" href="/o/${esc(orgId)}/p/${esc(projectId)}/r/${esc(repo.id)}/settings">${icon('settings')} Settings</a></div></article>`).join('');
   const workRows = work.slice(0, 8).map((w) => `<tr><td><a href="/o/${esc(orgId)}/p/${esc(projectId)}/w/${esc(w.id)}"><code>${esc(w.id)}</code></a></td><td>${esc(w.intent)}</td><td><span class="sk-badge">${esc(w.status)}</span></td></tr>`).join('');
   const changeRows = changes.slice(0, 8).map((c) => `<tr><td><a href="/o/${esc(orgId)}/p/${esc(projectId)}/c/${esc(c.id)}"><code>${esc(c.id)}</code></a></td><td>${esc(c.workId)}</td><td><span class="sk-badge">${esc(c.decisionState)}</span></td></tr>`).join('');
@@ -241,12 +241,14 @@ export async function renderRepositoryAsync(src, orgId, projectId, repoId, ref =
   const repository = await src.getRepositoryGitAsync(orgId, projectId, repoId);
   if (!repository) return managementPage('Not found', '<h1>Repository not found</h1>', orgId, projectId);
   const { git, repo } = repository;
-  const [branches, commits, entries, tip] = await Promise.all([
+  const [branches, tip] = await Promise.all([
     git.listBranchesAsync(),
-    git.listCommitsAsync(ref),
-    git.listTreeAsync(ref, directory),
-    git.revParseAsync(ref),
+    git.resolveBrowseCommitAsync(ref),
   ]);
+  const [commits, entries] = tip ? await Promise.all([
+    git.listCommitsAsync(tip),
+    git.listTreeAsync(tip, directory),
+  ]) : [[], []];
   const prefix = directory ? `${directory.replace(/\/$/, '')}/` : '';
   const parent = directory ? directory.split('/').slice(0, -1).join('/') : '';
   const sortedEntries = [...entries].sort((a, b) => (a.type === b.type ? a.name.localeCompare(b.name) : a.type === 'tree' ? -1 : 1));
@@ -270,11 +272,18 @@ ${directory ? `<p><a href="/o/${esc(orgId)}/p/${esc(projectId)}/r/${esc(repoId)}
 <table><tr><th>Name</th><th>Type</th><th>Object</th></tr>${entryRows || '<tr><td colspan="3">No files at this ref.</td></tr>'}</table></section><section class="source-repo-section" data-source-repo-panel="history" hidden><div class="source-section-heading"><div><p class="source-eyebrow">History</p><h2>Recent commits</h2></div></div><table><tr><th>Commit</th><th>Subject</th><th>Author</th><th>Date</th></tr>${commitRows || '<tr><td colspan="4">No commits yet.</td></tr>'}</table></section></div></main>`, orgId, projectId);
 }
 
+const browserPreviewBytes = 256 * 1024;
+
 export async function renderCommitAsync(src, orgId, projectId, repoId, hash) {
   const repository = await src.getRepositoryGitAsync(orgId, projectId, repoId);
   if (!repository) return managementPage('Not found', '<h1>Repository not found</h1>', orgId, projectId);
   const { git, repo } = repository;
-  const diff = await git.commitDiffAsync(hash);
+  let diff;
+  try { diff = await git.commitDiffAsync(hash, { maxBytes: browserPreviewBytes }); }
+  catch (error) {
+    if (error.code !== 'ERR_CHILD_PROCESS_STDIO_MAXBUFFER') throw error;
+    diff = 'Diff exceeds the browser preview limit. Clone the repository to inspect the full commit.';
+  }
   return managementPage(`Commit ${hash.slice(0, 12)}`, `<h1>Commit <code>${esc(hash.slice(0, 12))}</code></h1><p><a href="/o/${esc(orgId)}/p/${esc(projectId)}/r/${esc(repoId)}/tree/${encodeURIComponent(repo.defaultBranch)}">← repository</a></p><pre>${esc(diff || 'Commit not found')}</pre>`, orgId, projectId);
 }
 
@@ -285,11 +294,14 @@ export async function renderRepositorySettingsAsync(src, orgId, projectId, repoI
 }
 
 function markdownInline(value) {
-  let html = esc(value);
-  html = html.replace(/`([^`]+)`/g, '<code>$1</code>');
-  html = html.replace(/\*\*([^*]+)\*\*/g, '<strong>$1</strong>');
-  html = html.replace(/\[([^\]]+)\]\((https?:\/\/[^\s)]+|\/[^\s)]+|#[^\s)]+)\)/g, '<a href="$2">$1</a>');
-  return html;
+  const render = (html) => html.replace(/`([^`]+)`|\*\*([^*]+)\*\*|\[([^\[\]]+)\]\((https?:\/\/[^\s()]+|\/[^\s()]*|#[^\s()]+)\)/g,
+    (match, code, strong, label, href) => {
+      if (code !== undefined) return `<code>${code}</code>`;
+      if (strong !== undefined) return `<strong>${render(strong)}</strong>`;
+      if (href.startsWith('//') || href.startsWith('/\\')) return match;
+      return `<a href="${href}">${render(label)}</a>`;
+    });
+  return render(esc(value));
 }
 
 function markdownHtml(source) {
@@ -368,20 +380,36 @@ export async function renderBlobAsync(src, orgId, projectId, repoId, ref, filePa
   const repository = await src.getRepositoryGitAsync(orgId, projectId, repoId);
   if (!repository) return managementPage('Not found', '<h1>Repository not found</h1>', orgId, projectId);
   const { git } = repository;
-  const content = await git.showFileAsync(ref, filePath).catch(() => null);
-  if (content == null) return managementPage('Not found', '<h1>File not found</h1>', orgId, projectId);
+  const preview = await git.readBlobPreviewAsync(ref, filePath, browserPreviewBytes);
+  if (preview.kind === 'missing') return managementPage('Not found', '<h1>File not found</h1>', orgId, projectId);
   const directory = filePath.split('/').slice(0, -1).join('/');
   const treeUrl = `/o/${esc(orgId)}/p/${esc(projectId)}/r/${esc(repoId)}/tree/${encodeURIComponent(ref)}${directory ? `/${directory.split('/').map(encodeURIComponent).join('/')}` : ''}`;
+  let content = null;
+  if (preview.kind === 'blob' && !preview.bytes.includes(0)) {
+    try { content = new TextDecoder('utf-8', { fatal: true, ignoreBOM: true }).decode(preview.bytes); }
+    catch (error) { if (error.code !== 'ERR_ENCODING_INVALID_ENCODED_DATA') throw error; }
+  }
   const isMarkdown = /\.(md|markdown)$/i.test(filePath);
-  const rendered = isMarkdown ? `<article class="source-readme-content">${markdownHtml(content)}</article><details class="source-file-source"><summary>View source</summary>${sourceCodeViewer(content)}</details>` : sourceCodeViewer(content);
-  return managementPage(filePath, `<main class="source-file-page"><header class="source-file-header sk-card"><div><p class="source-eyebrow">${isMarkdown ? 'Documentation' : 'File'}</p><h1>${esc(filePath)}</h1><p class="sk-muted">${esc(ref)} · ${content.split('\n').length} lines</p></div><a class="sk-button" data-variant="secondary" href="${treeUrl}">← Back to repository</a></header><section class="source-file-panel">${rendered}</section></main>`, orgId, projectId);
+  const lineCount = content?.split('\n').length;
+  let rendered;
+  if (preview.kind === 'oversized' || lineCount > 2_000) {
+    rendered = '<p>File exceeds the browser preview limit. Clone the repository to read the full file.</p>';
+  } else if (content === null) {
+    rendered = '<p>Binary file. Clone the repository to read it.</p>';
+  } else if (isMarkdown) {
+    rendered = `<article class="source-readme-content">${markdownHtml(content)}</article><details class="source-file-source"><summary>View source</summary>${sourceCodeViewer(content)}</details>`;
+  } else {
+    rendered = sourceCodeViewer(content);
+  }
+  const lines = lineCount === undefined ? '' : ` · ${lineCount} lines`;
+  return managementPage(filePath, `<main class="source-file-page"><header class="source-file-header sk-card"><div><p class="source-eyebrow">${isMarkdown ? 'Documentation' : 'File'}</p><h1>${esc(filePath)}</h1><p class="sk-muted">${esc(ref)}${lines}</p></div><a class="sk-button" data-variant="secondary" href="${treeUrl}">← Back to repository</a></header><section class="source-file-panel">${rendered}</section></main>`, orgId, projectId);
 }
 
-export async function renderActionsAsync(src, orgId, projectId) {
+export async function renderActionsAsync(src, orgId, projectId, { includeJobs = true } = {}) {
   const [project, workflows, jobs] = await Promise.all([
     src.getProjectAsync(orgId, projectId),
     src.listWorkflowsAsync(orgId, projectId, { limit: 1000 }),
-    src.jobs.list({ orgId, projectId, limit: 100 }).catch(() => []),
+    includeJobs ? src.jobs.recent({ orgId, projectId }) : [],
   ]);
   const workflowCards = workflows.map((workflow) => `<div class="card"><h3><a href="/o/${esc(orgId)}/p/${esc(projectId)}/actions/${esc(workflow.id)}">${esc(workflow.name)}</a></h3><p>${esc(workflow.triggers.join(', '))} · ${workflow.enabled ? 'enabled' : 'disabled'}</p><p class="muted">${workflow.jobs.length} job definition(s)</p></div>`).join('');
   const jobRows = jobs.map((job) => `<tr><td><code>${esc(job.id)}</code></td><td>${esc(job.kind)}</td><td>${esc(job.status)}</td><td>${esc(job.attempts ?? 0)}</td><td>${esc(job.createdAt || '')}</td></tr>`).join('');
@@ -389,17 +417,16 @@ export async function renderActionsAsync(src, orgId, projectId) {
 <div class="grid"><div class="card"><h2>Create workflow</h2><form method="POST" action="/o/${esc(orgId)}/p/${esc(projectId)}/actions"><label>Name<input name="name" required maxlength="120" /></label><label>Triggers<input name="triggers" value="push" required /></label><label>Jobs (JSON)<textarea name="jobs" rows="8">[{"kind":"agent.workflow.check","payload":{"command":"kujo check"}}]</textarea></label><button type="submit">Create workflow</button></form></div>
 <div class="card"><h2>Import GitHub Actions</h2><form method="POST" action="/o/${esc(orgId)}/p/${esc(projectId)}/actions/import"><label>Repository<input name="repository" required placeholder="R1 or main" /></label><label>Workflow path<input name="path" value=".github/workflows/ci.yml" required /></label><label>Ref<input name="ref" value="HEAD" /></label><button type="submit">Import workflow</button></form></div></div>
 <h2>Workflows</h2><div class="grid">${workflowCards || '<p>No workflows defined.</p>'}</div>
-<h2>Recent runs / jobs</h2><table><tr><th>ID</th><th>Kind</th><th>Status</th><th>Attempts</th><th>Created</th></tr>${jobRows || '<tr><td colspan="5">No jobs dispatched.</td></tr>'}</table>`, orgId, projectId);
+${includeJobs ? `<h2>Recent runs / jobs</h2><table><tr><th>ID</th><th>Kind</th><th>Status</th><th>Attempts</th><th>Created</th></tr>${jobRows || '<tr><td colspan="5">No jobs dispatched.</td></tr>'}</table>` : ''}`, orgId, projectId);
 }
 
-export async function renderActionDetailAsync(src, orgId, projectId, workflowId) {
+export async function renderActionDetailAsync(src, orgId, projectId, workflowId, { includeJobs = true } = {}) {
   const workflow = await src.getWorkflowAsync(orgId, projectId, workflowId);
   if (!workflow) return managementPage('Not found', '<h1>Workflow not found</h1>', orgId, projectId);
-  const jobs = await src.jobs.list({ orgId, projectId, limit: 100 }).catch(() => []);
-  const related = jobs.filter((job) => job.payload?.workflowId === workflowId);
+  const related = includeJobs ? await src.jobs.recent({ orgId, projectId, workflowId }) : [];
   const definitions = workflow.jobs.map((job, i) => `<li><code>${esc(job.kind)}</code> <pre>${esc(JSON.stringify(job.payload || {}, null, 2))}</pre></li>`).join('');
   const runs = related.map((job) => `<tr><td>${esc(job.id)}</td><td>${esc(job.status)}</td><td>${esc(job.attempts ?? 0)}</td><td>${esc(job.updatedAt || job.createdAt || '')}</td><td><pre>${esc(JSON.stringify(job.result || job.error || {}, null, 2))}</pre></td></tr>`).join('');
-  return managementPage(workflow.name, `<h1>${esc(workflow.name)}</h1><p>Triggers: ${esc(workflow.triggers.join(', '))} · version ${esc(workflow.version)}</p><h2>Dispatch</h2><form method="POST" action="/o/${esc(orgId)}/p/${esc(projectId)}/actions/${esc(workflowId)}/dispatch">${input('event', 'Event', workflow.triggers[0] || 'manual')} ${input('eventId', 'Event ID (optional)')}<label>Payload JSON<textarea name="payload" rows="6">{}</textarea></label><button type="submit">Run workflow</button></form><h2>Job definitions</h2><ol>${definitions}</ol><h2>Runs and logs</h2><table><tr><th>Job</th><th>Status</th><th>Attempts</th><th>Updated</th><th>Result / error</th></tr>${runs || '<tr><td colspan="5">No runs yet. Start a worker to execute queued jobs.</td></tr>'}</table>`, orgId, projectId);
+  return managementPage(workflow.name, `<h1>${esc(workflow.name)}</h1><p>Triggers: ${esc(workflow.triggers.join(', '))} · version ${esc(workflow.version)}</p><h2>Dispatch</h2><form method="POST" action="/o/${esc(orgId)}/p/${esc(projectId)}/actions/${esc(workflowId)}/dispatch">${input('event', 'Event', workflow.triggers[0] || 'manual')} ${input('eventId', 'Event ID (optional)')}<label>Payload JSON<textarea name="payload" rows="6">{}</textarea></label><button type="submit">Run workflow</button></form><h2>Job definitions</h2><ol>${definitions}</ol>${includeJobs ? `<h2>Runs and logs</h2><table><tr><th>Job</th><th>Status</th><th>Attempts</th><th>Updated</th><th>Result / error</th></tr>${runs || '<tr><td colspan="5">No runs yet. Start a worker to execute queued jobs.</td></tr>'}</table>` : ''}`, orgId, projectId);
 }
 
 export async function renderSettingsAsync(src, orgId, projectId) {

@@ -226,6 +226,17 @@ export class GitRepo {
     try { return await runAsync(['rev-parse', ref], { cwd: this.barePath }); } catch { return ''; }
   }
 
+  async resolveBrowseCommitAsync(ref) {
+    validateRevision(ref);
+    if (!/^[A-Za-z0-9._/@-]{1,200}$/.test(ref)) throw new Error('invalid Git ref');
+    try {
+      return await runAsync(['rev-parse', '--verify', '--quiet', '--end-of-options', `${ref}^{commit}`], { cwd: this.barePath });
+    } catch (error) {
+      if (error.code === 1) return '';
+      throw error;
+    }
+  }
+
   async listBranchesAsync() {
     try {
       const out = await runAsync(['for-each-ref', '--format=%(refname:short) %(objectname)', 'refs/heads'], { cwd: this.barePath });
@@ -253,6 +264,24 @@ export class GitRepo {
     if (typeof ref !== 'string' || !/^[A-Za-z0-9._/@-]{1,200}$/.test(ref)) throw new Error('invalid Git ref');
     if (typeof filePath !== 'string' || filePath.includes('..') || filePath.startsWith('/') || filePath.includes(':')) throw new Error('invalid repository file path');
     return runAsync(['show', `${ref}:${filePath}`], { cwd: this.barePath, trim: false });
+  }
+
+  async readBlobPreviewAsync(ref, filePath, maxBytes) {
+    validateRevision(ref);
+    if (!/^[A-Za-z0-9._/@-]{1,200}$/.test(ref)) throw new Error('invalid Git ref');
+    if (typeof filePath !== 'string' || filePath.includes('\0') || filePath.split('/').some(part => !part || part === '.' || part === '..')) {
+      throw new Error('invalid repository file path');
+    }
+    try {
+      const { stdout } = await execFileAsync('git', ['--no-replace-objects', 'cat-file', 'blob', `${ref}:${filePath}`], {
+        cwd: this.barePath, env: sourceGitEnvironment(), encoding: 'buffer', timeout: 60_000, maxBuffer: maxBytes,
+      });
+      return { kind: 'blob', bytes: stdout };
+    } catch (error) {
+      if (error.code === 'ERR_CHILD_PROCESS_STDIO_MAXBUFFER') return { kind: 'oversized' };
+      if (error.code === 128) return { kind: 'missing' };
+      throw error;
+    }
   }
 
   async listCommitsAsync(ref = 'HEAD', limit = 50) {
@@ -295,9 +324,16 @@ export class GitRepo {
     }
   }
 
-  async commitDiffAsync(hash) {
+  async commitDiffAsync(hash, { maxBytes } = {}) {
     if (typeof hash !== 'string' || !/^[0-9a-f]{7,64}$/i.test(hash)) throw new Error('invalid commit');
-    try { return await runAsync(['show', '--format=fuller', '--stat', '--patch', '--no-ext-diff', '--no-textconv', hash], { cwd: this.barePath }); } catch { return ''; }
+    const options = { cwd: this.barePath };
+    if (maxBytes !== undefined) options.maxBuffer = maxBytes;
+    try {
+      return await runAsync(['show', '--format=fuller', '--stat', '--patch', '--no-ext-diff', '--no-textconv', hash], options);
+    } catch (error) {
+      if (error.code === 128) return '';
+      throw error;
+    }
   }
 
   async isAncestorAsync(ancestor, descendant) {

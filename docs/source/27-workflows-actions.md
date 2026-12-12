@@ -30,6 +30,11 @@ Agents or trusted services use the capability-gated endpoints:
   bounded HMAC-SHA256-signed delivery (`X-Hub-Signature-256` or
   `X-Source-Signature-256`) when `SOURCE_WEBHOOK_SECRET` is configured.
 
+In the Source browser, workflow definitions use `read_workflows` and
+job history uses `read_jobs`. The Actions overview shows recent jobs
+without loading job payloads or results. A workflow detail page filters
+its jobs before applying the history limit.
+
 Dispatch is durable and multi-node safe. Each step becomes a Postgres queue job
 with the workflow version, event ID, event input, and step number in its
 payload. GitHub `needs` dependencies are validated as an acyclic graph and are

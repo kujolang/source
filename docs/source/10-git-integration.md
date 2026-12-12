@@ -102,6 +102,10 @@ A plain `git push` to a contribution ref is also recognized: the post-receive
 event creates a Change from the pushed ref. Existing Git knowledge remains
 valuable; Source concepts are layered on top, not required up front.
 
+The repository browser uses one resolved commit for its file list and history.
+File and commit previews read up to 256 KiB. Text file previews also have a
+2,000-line limit. Binary and oversized files can be read from a Git clone.
+
 ## Cross-references
 
 - `03-system-architecture.md` — where Git sits in the topology.

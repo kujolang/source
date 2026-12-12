@@ -1589,6 +1589,19 @@ class PostgresStore {
     `);
   }
 
+  async listRecentJobsAsync({ orgId, projectId, workflowId = null }) {
+    const workflowClause = workflowId === null ? '' : `AND payload->>'workflowId' = ${escapeSqlLiteral(workflowId)}`;
+    const resultColumns = workflowId === null ? '' : ', result, last_error AS error';
+    return this._fetchJsonRowsAsync(`
+      SELECT id, kind, status, attempts, created_at AS "createdAt", updated_at AS "updatedAt"${resultColumns}
+      FROM ${this._qualified('jobs')}
+      WHERE org_id = ${escapeSqlLiteral(orgId)} AND project_id = ${escapeSqlLiteral(projectId)}
+        ${workflowClause}
+      ORDER BY created_at DESC, id DESC
+      LIMIT 100
+    `);
+  }
+
   async getJobAsync({ id, orgId, projectId }) {
     const rows = await this._fetchJsonRowsAsync(`SELECT id, kind, payload, status, depends_on AS "dependsOn", result,
       attempts, priority, created_at AS "createdAt", updated_at AS "updatedAt"

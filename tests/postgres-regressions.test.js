@@ -7,6 +7,26 @@ import { replicatePostgres } from '../scripts/replicate-postgres.js';
 
 const dsn = process.env.SOURCE_TEST_DATABASE_URL;
 
+test('workflow job history filters before limiting and dashboard rows omit payloads', { skip: !dsn }, async t => {
+  const schema = `source_job_history_${process.pid}_${Date.now()}`;
+  const store = new PostgresStore({ dsn, schema });
+  t.after(async () => { await store.pool.query(`DROP SCHEMA "${schema}" CASCADE`); await store.closeAsync(); });
+  await store.pool.query(`
+    INSERT INTO "${schema}".jobs (id, kind, payload, org_id, project_id, status, created_at, result)
+    SELECT 'J' || lpad(i::text, 4, '0'), 'workflow', jsonb_build_object('workflowId', CASE WHEN i = 1 THEN 'F1' ELSE 'F2' END),
+      'O1', 'P1', 'completed', NOW() + i * interval '1 second', jsonb_build_object('n', i)
+    FROM generate_series(1, 110) AS i
+  `);
+  const recent = await store.listRecentJobsAsync({ orgId: 'O1', projectId: 'P1' });
+  assert.equal(recent.length, 100);
+  assert.equal(recent[0].id, 'J0110');
+  assert.equal(Object.hasOwn(recent[0], 'result'), false);
+  assert.equal(Object.hasOwn(recent[0], 'payload'), false);
+  const historical = await store.listRecentJobsAsync({ orgId: 'O1', projectId: 'P1', workflowId: 'F1' });
+  assert.deepEqual(historical.map(row => [row.id, row.result]), [['J0001', { n: 1 }]]);
+  assert.deepEqual(await store.listRecentJobsAsync({ orgId: 'O1', projectId: 'P2', workflowId: 'F1' }), []);
+});
+
 test('concurrent metadata importers advance one durable cursor and resume from it', { skip: !dsn }, async (t) => {
   const schema = `source_replica_${process.pid}_${Date.now()}`;
   const target = new PostgresStore({ dsn, schema });
