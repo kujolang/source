@@ -203,19 +203,50 @@ test('normalizes the real eval/eval_results artifact when present', (t) => {
   assert.equal(d.result.status, summary.status);
 });
 
-test('Eval parsed evidence and retained raw proof come from one read per artifact', () => {
-  const original = fs.readFileSync;
-  const calls = new Map();
-  fs.readFileSync = (file) => {
-    const name = path.basename(file);
-    calls.set(name, (calls.get(name) || 0) + 1);
-    return JSON.stringify({ artifact: name, version: calls.get(name) });
-  };
-  try {
-    const result = readEvalArtifacts('/test-eval-artifacts');
-    assert.deepEqual(result.summary, JSON.parse(result.summaryRaw));
-    assert.deepEqual(result.manifest, JSON.parse(result.manifestRaw));
-    assert.deepEqual(result.lastRun, JSON.parse(result.lastRunRaw));
-    assert.equal([...calls.values()].reduce((sum, count) => sum + count, 0), 5);
-  } finally { fs.readFileSync = original; }
+test('Eval artifacts share parsed and retained bytes and skip diagnostics on request', (t) => {
+  const output = mkdtempSync(path.join(tmpdir(), 'source-eval-bounds-'));
+  t.after(() => fs.rmSync(output, { recursive: true, force: true }));
+  const raw = '\uFEFF' + fs.readFileSync(fixture('eval-pass/summary.json'), 'utf8');
+  fs.writeFileSync(path.join(output, 'summary.json'), raw);
+  fs.writeFileSync(path.join(output, 'last_failures.json'), 'incomplete diagnostic');
+  const result = readEvalArtifacts(output, { includeDiagnostics: false, maxBytes: Buffer.byteLength(raw) });
+  assert.deepEqual(result.summary, JSON.parse(raw.slice(1)));
+  assert.equal(result.summaryRaw, raw);
+  assert.equal(result.lastFailures, null);
+  assert.throws(() => readEvalArtifacts(output, { maxBytes: Buffer.byteLength(raw) - 1 }), /oversized Eval artifact/);
+  assert.throws(() => readEvalArtifacts(output), SyntaxError);
+});
+
+test('Eval ingestion validates all artifacts before adding evidence', (t) => {
+  const output = mkdtempSync(path.join(tmpdir(), 'source-eval-preflight-'));
+  t.after(() => fs.rmSync(output, { recursive: true, force: true }));
+  fs.copyFileSync(fixture('eval-pass/summary.json'), path.join(output, 'summary.json'));
+  fs.writeFileSync(path.join(output, 'last_run.json'), '{"data":{"test_results":{}}}');
+  const { src, org, project, agent, service } = freshSource();
+  const { c } = setupChange(src, org, project, agent);
+  const input = { orgId: org.id, projectId: project.id, changeId: c.id, producer: service.id, artifactsDir: output };
+  assert.throws(() => src.ingestEvalEvidence(input));
+  assert.deepEqual(src.getChange(org.id, project.id, c.id).evidence, []);
+  fs.unlinkSync(path.join(output, 'last_run.json'));
+  fs.writeFileSync(path.join(output, 'cli-summary.json'), 'incomplete diagnostic');
+  assert.equal(src.ingestEvalEvidence(input).length, 1);
+});
+
+test('Eval requires nonempty, internally consistent passing results', () => {
+  const summary = readJson('eval-pass/summary.json');
+  assert.equal(normalizeEvalSummary({ ...summary, failed: 1 }).validity, 'invalid');
+  assert.equal(normalizeEvalSummary({ ...summary, passed: 0 }).validity, 'invalid');
+  assert.equal(normalizeEvalRun({ test_results: [] }).validity, 'invalid');
+  assert.equal(normalizeEvalRun({ test_results: [{ passed: false, skipped: true }] }).validity, 'invalid');
+});
+
+test('KujoRunner reads relative artifact output under the subprocess cwd', (t) => {
+  const cwd = mkdtempSync(path.join(tmpdir(), 'source-eval-cwd-'));
+  t.after(() => fs.rmSync(cwd, { recursive: true, force: true }));
+  const runner = new KujoRunner({ exec: (_bin, args, options) => {
+    const output = path.resolve(options.cwd, args[args.indexOf('--output-dir') + 1]);
+    fs.mkdirSync(output);
+    fs.copyFileSync(fixture('eval-pass/summary.json'), path.join(output, 'summary.json'));
+  } });
+  assert.equal(runner.runEval('eval.json', { cwd, outputDir: 'results' }).summary.status, 'PASS');
 });

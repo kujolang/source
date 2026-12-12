@@ -34,6 +34,13 @@ Now `validity` is a first-class field. A tool result that reports failure
 `validity: 'invalid'`, so it is recorded but does **not** satisfy policy. The
 failing evidence remains inspectable; it is not discarded.
 
+Passing Eval evidence requires completed passing checks with consistent
+counts. Directory ingestion validates the three Evidence artifacts and
+available Evidence capacity before creating records. Source bounds each
+artifact by the configured Evidence byte limit and preserves the original
+UTF-8 text. Runner diagnostics such as `cli-summary.json` and
+`last_failures.json` remain available through the runner.
+
 ## Real artifact shapes (verified against the repos)
 
 The normalizers were written against the actual artifacts, not README claims:

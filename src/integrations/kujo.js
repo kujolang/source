@@ -23,7 +23,9 @@ import { execFileSync } from 'node:child_process';
 
 // summary.json -> the policy-relevant pass/fail evidence.
 export function normalizeEvalSummary(summary) {
-  const passed = summary.status === 'PASS';
+  const counts = [summary.passed, summary.failed, summary.skipped, summary.total];
+  const passed = summary.status === 'PASS' && counts.every(value => Number.isSafeInteger(value) && value >= 0)
+    && summary.passed > 0 && summary.failed === 0 && summary.total === summary.passed + summary.skipped;
   return {
     subject: `eval:${summary.suite_name ?? 'unknown'}`,
     claim: 'deterministic checks pass',
@@ -54,7 +56,7 @@ export function normalizeEvalManifest(manifest) {
     type: a.type,
     exists: a.exists,
   }));
-  const allPresent = artifacts.length > 0 && artifacts.every((a) => a.exists);
+  const allPresent = artifacts.length > 0 && artifacts.every((a) => a.exists === true);
   return {
     subject: `eval-manifest:${manifest.suite_name ?? 'unknown'}`,
     claim: 'eval artifacts are present and accounted for',
@@ -81,14 +83,16 @@ export function normalizeEvalRun(lastRun) {
     skipped: r.skipped,
     message: r.message,
   }));
-  const passed = results.filter((r) => r.passed).length;
-  const failed = results.filter((r) => !r.passed && !r.skipped).length;
+  const passed = results.filter((r) => r.passed === true && r.skipped === false).length;
+  const failed = results.filter((r) => r.skipped !== true && r.passed !== true).length;
+  const complete = results.every((r) => typeof r.passed === 'boolean' && typeof r.skipped === 'boolean'
+    && !(r.passed && r.skipped));
   return {
     subject: `eval-run:${data.suite_name ?? 'unknown'}`,
     claim: 'eval run recorded with per-check results',
     type: 'eval',
     result: { passed, failed, total: results.length, checks: results },
-    validity: failed === 0 ? 'valid' : 'invalid',
+    validity: complete && passed > 0 && failed === 0 ? 'valid' : 'invalid',
     provenance: {
       tool: 'eval',
       suiteName: data.suite_name,
@@ -158,26 +162,47 @@ export function normalizeShipCheck(report) {
 
 // Read an Eval output directory and return parsed artifacts plus their raw
 // bytes (so the original artifact can be preserved content-addressed).
-export function readEvalArtifacts(outputDir) {
+export function readEvalArtifacts(outputDir, { maxBytes = 64 * 1024 * 1024, includeDiagnostics = true } = {}) {
+  if (!Number.isSafeInteger(maxBytes) || maxBytes < 1) throw new Error('invalid Eval artifact byte limit');
   const read = (name) => {
-    const p = path.join(outputDir, name);
+    let fd;
     try {
-      return fs.readFileSync(p, 'utf8');
+      fd = fs.openSync(path.join(outputDir, name), fs.constants.O_RDONLY | fs.constants.O_NONBLOCK | fs.constants.O_NOFOLLOW);
     } catch (e) {
       if (e.code === 'ENOENT') return null;
       throw e;
+    }
+    try {
+      const before = fs.fstatSync(fd, { bigint: true });
+      if (!before.isFile() || before.size > BigInt(maxBytes)) throw new Error(`invalid or oversized Eval artifact: ${name}`);
+      const bytes = Buffer.alloc(Number(before.size) + 1);
+      let offset = 0;
+      while (offset < bytes.length) {
+        const length = fs.readSync(fd, bytes, offset, bytes.length - offset, null);
+        if (!length) break;
+        offset += length;
+      }
+      const after = fs.fstatSync(fd, { bigint: true });
+      if (BigInt(offset) !== before.size || before.size !== after.size
+          || before.mtimeNs !== after.mtimeNs || before.ctimeNs !== after.ctimeNs)
+        throw new Error(`Eval artifact changed during read: ${name}`);
+      // Preserve original valid UTF-8 bytes, including an optional BOM. JSON
+      // parsing handles the BOM separately from the retained text.
+      return new TextDecoder('utf-8', { fatal: true, ignoreBOM: true }).decode(bytes.subarray(0, offset));
+    } finally {
+      fs.closeSync(fd);
     }
   };
   const summaryRaw = read('summary.json');
   const manifestRaw = read('artifact-manifest.json');
   const lastRunRaw = read('last_run.json');
-  const parse = (raw) => raw == null ? null : JSON.parse(raw);
+  const parse = (raw) => raw == null ? null : JSON.parse(raw.replace(/^\uFEFF/, ''));
   return {
     summary: parse(summaryRaw), summaryRaw,
     manifest: parse(manifestRaw), manifestRaw,
     lastRun: parse(lastRunRaw), lastRunRaw,
-    lastFailures: parse(read('last_failures.json')),
-    cliSummary: parse(read('cli-summary.json')),
+    lastFailures: includeDiagnostics ? parse(read('last_failures.json')) : null,
+    cliSummary: includeDiagnostics ? parse(read('cli-summary.json')) : null,
   };
 }
 
@@ -203,7 +228,8 @@ export class KujoRunner {
       '--json',
       '--artifact-checksums',
     ];
+    const resolvedOutput = path.resolve(cwd, outputDir);
     this.exec(this.kujoBin, args, { cwd, encoding: 'utf8' });
-    return readEvalArtifacts(outputDir);
+    return readEvalArtifacts(resolvedOutput);
   }
 }

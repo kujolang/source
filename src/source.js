@@ -1160,18 +1160,20 @@ export class Source {
   // and preserves the original artifacts content-addressed. Returns the list of
   // created Evidence records.
   ingestEvalEvidence({ orgId, projectId, changeId, producer, artifactsDir }) {
-    const a = readEvalArtifacts(artifactsDir);
-    const out = [];
-    if (a.summary) {
-      out.push(this.ingestEvidence({ orgId, projectId, changeId, producer, descriptor: normalizeEvalSummary(a.summary), artifact: a.summaryRaw }));
-    }
-    if (a.manifest) {
-      out.push(this.ingestEvidence({ orgId, projectId, changeId, producer, descriptor: normalizeEvalManifest(a.manifest), artifact: a.manifestRaw }));
-    }
-    if (a.lastRun) {
-      out.push(this.ingestEvidence({ orgId, projectId, changeId, producer, descriptor: normalizeEvalRun(a.lastRun), artifact: a.lastRunRaw }));
-    }
-    return out;
+    const a = readEvalArtifacts(artifactsDir, { maxBytes: this.maxArtifactBytes, includeDiagnostics: false });
+    const entries = [
+      [a.summary, a.summaryRaw, normalizeEvalSummary],
+      [a.manifest, a.manifestRaw, normalizeEvalManifest],
+      [a.lastRun, a.lastRunRaw, normalizeEvalRun],
+    ].filter(([, raw]) => raw !== null).map(([data, artifact, normalize]) => {
+      if (!data || typeof data !== 'object' || Array.isArray(data)) throw new Error('expected an Eval artifact object');
+      return { descriptor: normalize(data), artifact };
+    });
+    if (!entries.length) return [];
+    const change = this.getChange(orgId, projectId, changeId);
+    if (!change) throw new Error(`change not found: ${changeId}`);
+    if (change.evidence.length + entries.length > MAX_CHANGE_EVIDENCE) throw new Error('change evidence limit exceeded');
+    return entries.map((entry) => this.ingestEvidence({ orgId, projectId, changeId, producer, ...entry }));
   }
 
   // --- policy -----------------------------------------------------------
