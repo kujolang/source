@@ -100,7 +100,7 @@ certification remain outside the local fixture.
 | `npm run lint`, `npm run format:check`, `node --check` on the probe, `git diff --check` | Passed. |
 | `npm audit --omit=dev --audit-level=high` and `npm audit --prefix cloudflare/artifacts-bootstrap --audit-level=high` | Zero vulnerabilities reported by both. |
 | Paired CDC probe | Identical expected final record and CLI receipt. Counts recorded above. |
-| Local `npm test` on implementation snapshots | The first run stalled in the abort fixture. Later runs exposed the submission throttling fixture's timing assumption. The focused replacement tests passed after both corrections. The full hosted run below passed the resulting SHA. |
+| Local `npm test` on implementation snapshots | The first run stalled in the abort fixture. Later runs exposed the submission throttling fixture's timing assumption. Three decision tests also hit `ENOSPC` on the host and all nine tests in `tests/decision.test.js` passed with a RAM-backed temporary directory. The focused HTTP tests passed after both corrections. The full hosted run below passed the resulting SHA. |
 | Local `npm run test:integration` | 23 passed. The private-load and workflow comparison subprocesses hit their time limits during parallel verification. Individually both passed with the same limits and assertions. |
 | [Hosted Source CI run 49015895074](https://github.com/kujolang/source/actions/runs/49015895074) | Both jobs passed on the exact code and test SHA, including deterministic tests, emulated Artifacts, the PostgreSQL 16 fleet, live integration recovery and container writer failover. |
 
