@@ -1,0 +1,18 @@
+{
+  "before": {
+    "exitStatus": 1,
+    "cursor": 1
+  },
+  "after": {
+    "status": "replicated",
+    "sourceId": "fixture",
+    "cursor": 3,
+    "applied": 1
+  },
+  "drill": {
+    "status": "passed",
+    "sourceSequence": 4,
+    "cursor": 4,
+    "applied": 1
+  }
+}
