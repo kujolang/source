@@ -217,12 +217,12 @@ commits first. If the next phase fails, rerun the mirror to finish the update.
 The job refuses target-only or divergent refs by default,
 which prevents a one-way mirror from silently destroying a peer's write; use
 `--allow-deletions` or `--force` only for an intentional reconciliation.
-This replicates Git source state; Postgres metadata still requires its own
-Async Postgres writes additionally publish an ordered transactional CDC feed
+Git mirroring covers Git source state. Async Postgres writes separately
+publish a transactional metadata feed
 through `PostgresStore.listReplicationEventsAsync({ afterSeq, limit })`. Use
 that feed when a deployment needs to project metadata into a separate
-consensus or replication service; it does not by itself provide multi-writer
-conflict resolution.
+consensus or replication service. A deployment with multiple writers still
+needs conflict resolution.
 
 For a bounded one-way standby or peer bootstrap, the repository also provides
 the resumable importer:
@@ -235,11 +235,13 @@ npm run replicate:postgres -- \
   --batch-size 500
 ```
 
-The target stores its source cursor transactionally, rejects sequence gaps,
-rejects divergent target writes using per-event predecessor hashes, and does
-not re-emit imported events, preventing replication loops. This is a one-way
-convergence tool; multi-writer conflict resolution still requires a consensus
-deployment.
+The target resumes from its committed cursor for the same source ID and
+serializes importers for that ID. It rejects divergent target writes using
+per-event predecessor hashes and avoids re-emitting imported events.
+If a source transaction rolls back after allocating a sequence number, the
+importer reports a gap and stops. Keep the cursor intact while investigating
+an interrupted feed, since a gap can also indicate an earlier transaction has
+yet to commit. Use native PostgreSQL replication for standby failover.
 
 Before declaring a multi-node deployment ready, verify the database side of the
 topology as well:

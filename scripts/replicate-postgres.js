@@ -4,6 +4,8 @@
 // Multi-writer conflict resolution remains a deployment-level consensus concern.
 
 import { PostgresStore } from '../src/postgres-store.js';
+import { resolve } from 'node:path';
+import { fileURLToPath } from 'node:url';
 
 function flag(args, name) {
   const index = args.indexOf(name);
@@ -12,6 +14,20 @@ function flag(args, name) {
 
 function usage() {
   process.stdout.write('Usage: node scripts/replicate-postgres.js --source-url <dsn> --target-url <dsn> [--source-schema source] [--target-schema source] [--source-id primary] [--batch-size N]\n');
+}
+
+export async function replicatePostgres(source, target, { sourceId, batchSize }) {
+  let cursor = await target.getReplicationCursorAsync(sourceId);
+  let applied = 0;
+  while (true) {
+    const page = await source.listReplicationEventsAsync({ afterSeq: cursor, limit: batchSize });
+    if (!page.events.length) break;
+    const result = await target.applyReplicationEventsAsync({ sourceId, events: page.events });
+    cursor = result.cursor;
+    applied += result.applied;
+    if (!page.hasMore) break;
+  }
+  return { status: 'replicated', sourceId, cursor, applied };
 }
 
 async function main() {
@@ -27,24 +43,17 @@ async function main() {
 
   const source = new PostgresStore({ dsn: sourceDsn, schema: sourceSchema });
   const target = new PostgresStore({ dsn: targetDsn, schema: targetSchema });
-  let cursor = 0;
-  let applied = 0;
   try {
-    while (true) {
-      const page = await source.listReplicationEventsAsync({ afterSeq: cursor, limit: batchSize });
-      if (!page.events.length) break;
-      const result = await target.applyReplicationEventsAsync({ sourceId, events: page.events });
-      cursor = result.cursor;
-      applied += result.applied;
-      if (!page.hasMore) break;
-    }
-    process.stdout.write(`${JSON.stringify({ status: 'replicated', sourceId, cursor, applied }, null, 2)}\n`);
+    const result = await replicatePostgres(source, target, { sourceId, batchSize });
+    process.stdout.write(`${JSON.stringify(result, null, 2)}\n`);
   } finally {
     await Promise.all([source.closeAsync(), target.closeAsync()]);
   }
 }
 
-main().catch((error) => {
-  process.stderr.write(`error: ${error.message}\n`);
-  process.exitCode = 1;
-});
+if (process.argv[1] && resolve(process.argv[1]) === fileURLToPath(import.meta.url)) {
+  main().catch((error) => {
+    process.stderr.write(`error: ${error.message}\n`);
+    process.exitCode = 1;
+  });
+}

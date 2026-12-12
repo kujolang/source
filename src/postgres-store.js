@@ -1136,13 +1136,27 @@ class PostgresStore {
     };
   }
 
-  async applyReplicationEventsAsync({ sourceId, events } = {}) {
+  _replicationCursorKey(sourceId) {
     if (typeof sourceId !== 'string' || !/^[A-Za-z0-9_.:-]{1,120}$/.test(sourceId)) throw new Error('replication source id is invalid');
+    return `replication:cursor:${sourceId}`;
+  }
+
+  async getReplicationCursorAsync(sourceId) {
+    const key = this._replicationCursorKey(sourceId);
+    const rows = await this._fetchJsonRowsAsync(`SELECT value FROM ${this._qualified('meta')} WHERE key = ${escapeSqlLiteral(key)}`);
+    const cursor = rows[0]?.value ?? 0;
+    if (!Number.isSafeInteger(cursor) || cursor < 0) throw new Error('replication cursor is invalid');
+    return cursor;
+  }
+
+  async applyReplicationEventsAsync({ sourceId, events } = {}) {
+    const key = this._replicationCursorKey(sourceId);
     if (!Array.isArray(events) || events.length > 1_000) throw new Error('replication event batch must contain 0-1000 events');
     return this.transactionAsync(async () => {
-      const key = `replication:cursor:${sourceId}`;
-      const currentRows = await this._fetchJsonRowsAsync(`SELECT value FROM ${this._qualified('meta')} WHERE key = ${escapeSqlLiteral(key)}`);
-      let cursor = Number(currentRows[0]?.value || 0);
+      // Serialize importers even before the first cursor row exists. Reading
+      // the cursor in a separate statement after locking gives a fresh snapshot.
+      await this._runAsync(`SELECT pg_advisory_xact_lock(hashtextextended(${escapeSqlLiteral(`source-apply:${this.schema}:${sourceId}`)}, 0))`);
+      let cursor = await this.getReplicationCursorAsync(sourceId);
       const paths = [...new Set(events.filter((event) => Number(event?.seq) > cursor).map((event) => event?.path).filter((path) => typeof path === 'string'))];
       const currentRecords = paths.length
         ? await this._fetchJsonRowsAsync(`SELECT path, md5(json::text) AS hash FROM ${this._qualified('records')} WHERE path IN (${paths.map(escapeSqlLiteral).join(',')})`)
@@ -1151,7 +1165,8 @@ class PostgresStore {
       let applied = 0;
       for (const event of events) {
         const sequence = Number(event?.seq);
-        if (!Number.isSafeInteger(sequence) || sequence <= cursor) continue;
+        if (!Number.isSafeInteger(sequence) || sequence < 1) throw new Error('replication event sequence is invalid');
+        if (sequence <= cursor) continue;
         if (sequence !== cursor + 1) {
           const error = new Error(`replication event gap: expected ${cursor + 1}, received ${sequence}`);
           error.code = 'REPLICATION_GAP';
@@ -1171,9 +1186,11 @@ class PostgresStore {
         cursor = sequence;
         applied += 1;
       }
-      await this._runAsync(`INSERT INTO ${this._qualified('meta')} (key, value)
-        VALUES (${escapeSqlLiteral(key)}, ${toJson(cursor)})
-        ON CONFLICT (key) DO UPDATE SET value = EXCLUDED.value`);
+      if (applied) {
+        await this._runAsync(`INSERT INTO ${this._qualified('meta')} (key, value)
+          VALUES (${escapeSqlLiteral(key)}, ${toJson(cursor)})
+          ON CONFLICT (key) DO UPDATE SET value = EXCLUDED.value`);
+      }
       return { sourceId, applied, cursor };
     });
   }

@@ -3,8 +3,29 @@ import assert from 'node:assert/strict';
 import { PostgresStore } from '../src/postgres-store.js';
 import { JobQueue } from '../src/job-queue.js';
 import { IntegrationBroker } from '../src/integration-broker.js';
+import { replicatePostgres } from '../scripts/replicate-postgres.js';
 
 const dsn = process.env.SOURCE_TEST_DATABASE_URL;
+
+test('concurrent metadata importers advance one durable cursor and resume from it', { skip: !dsn }, async (t) => {
+  const schema = `source_replica_${process.pid}_${Date.now()}`;
+  const target = new PostgresStore({ dsn, schema });
+  t.after(async () => { await target.pool.query(`DROP SCHEMA "${schema}" CASCADE`); await target.closeAsync(); });
+  const sourceId = 'primary';
+  const events = [{ seq: 1, operation: 'upsert', path: 'sample.json', json: { n: 1 } }];
+  const results = await Promise.all(Array.from({ length: 2 }, () => target.applyReplicationEventsAsync({ sourceId, events })));
+  assert.deepEqual(results.map(result => result.applied).sort(), [0, 1]);
+  assert.equal(await target.getReplicationCursorAsync(sourceId), 1);
+  assert.deepEqual(await target.readJsonAsync('sample.json'), { n: 1 });
+  const pages = [];
+  const source = { async listReplicationEventsAsync({ afterSeq }) {
+    pages.push(afterSeq);
+    return { events: [], hasMore: false };
+  } };
+  assert.deepEqual(await replicatePostgres(source, target, { sourceId, batchSize: 500 }),
+    { sourceId, status: 'replicated', cursor: 1, applied: 0 });
+  assert.deepEqual(pages, [1]);
+});
 
 test('parallel transaction writes commit together and caught SQL failures cannot report success', { skip: !dsn }, async (t) => {
   const schema = `source_transaction_${process.pid}_${Date.now()}`;
