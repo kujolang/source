@@ -1,0 +1,26 @@
+{
+  "fixtureBytes": 1500063,
+  "before": {
+    "oversizedRead": {
+      "limit": null,
+      "returnedBytes": 1500063
+    },
+    "supportedRead": {
+      "limit": null,
+      "returnedBytes": 62
+    },
+    "rejection": "workflow YAML must be a bounded string"
+  },
+  "after": {
+    "oversizedRead": {
+      "limit": 1000000,
+      "returnedBytes": null
+    },
+    "supportedRead": {
+      "limit": 1000000,
+      "returnedBytes": 62
+    },
+    "rejection": "workflow YAML exceeds the Git import byte limit"
+  },
+  "sameSupportedDefinition": true
+}
