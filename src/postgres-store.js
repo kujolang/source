@@ -1130,12 +1130,14 @@ class PostgresStore {
       await this._runAsync(`SET LOCAL lock_timeout = '${lockTimeoutMs}ms'`);
       await this._runAsync(`LOCK TABLE ${table} IN SHARE MODE`);
       const value = await this._runAsync(`
-        SELECT COALESCE((SELECT MAX(seq) FROM ${table}), 0)
+        SELECT CASE WHEN head <= COALESCE(pg_catalog.pg_sequence_last_value(seqrelid), 0) THEN head ELSE -1 END
         FROM pg_catalog.pg_sequence
+        CROSS JOIN (SELECT COALESCE(MAX(seq), 0) AS head FROM ${table}) AS feed
         WHERE seqrelid = pg_catalog.pg_get_serial_sequence(${escapeSqlLiteral(table)}, 'seq')::regclass
           AND seqcache = 1 AND seqincrement = 1 AND NOT seqcycle
       `);
       if (value === '') throw new Error('replication sequence must be ascending, uncached and noncycling');
+      if (value === '-1') throw new Error('replication sequence is behind the committed feed');
       const watermark = Number(value);
       if (!Number.isSafeInteger(watermark) || watermark < 0) throw new Error('replication watermark is invalid');
       return watermark;

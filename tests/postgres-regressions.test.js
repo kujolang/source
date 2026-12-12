@@ -58,6 +58,11 @@ test('metadata replay resumes past rolled-back allocations and fences its upper 
     { status: 'replicated', sourceId: 'primary', cursor: 4, applied: 1 });
   assert.equal(await target.readJsonAsync('discarded.json'), null);
   assert.deepEqual(await target.readJsonAsync('fourth.json'), { n: 4 });
+  const sequence = `"${prefix}".replication_events_seq_seq`;
+  await source.pool.query(`ALTER SEQUENCE ${sequence} CACHE 2`);
+  await assert.rejects(source.getReplicationWatermarkAsync(), /must be ascending, uncached and noncycling/);
+  await source.pool.query(`ALTER SEQUENCE ${sequence} RESTART WITH 1 CACHE 1`);
+  await assert.rejects(source.getReplicationWatermarkAsync(), /behind the committed feed/);
 });
 
 test('watermark waits for an uncommitted lower sequence before sampling', { skip: !dsn }, async t => {
