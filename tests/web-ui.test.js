@@ -7,6 +7,34 @@ import { writeFileSync } from 'node:fs';
 import path from 'node:path';
 import { renderBlobAsync, renderCommitAsync, renderRepositoryAsync } from '../src/web.js';
 
+test('management dispatch shares JSON dispatch admission and passes configured queue bounds', async (t) => {
+  const { src, org, project } = freshSource();
+  const capability = src.capabilities.issue({
+    principalId: 'U1', scope: { org: org.id, project: project.id }, allowed: ['dispatch_workflow'],
+  });
+  const calls = [];
+  src.dispatchWorkflowAsync = async (input) => { calls.push(input); return {}; };
+  src.getWorkflowAsync = async () => ({ id: 'F1' });
+  const server = await startServer(src, {
+    port: 0, maxJobQueueDepth: 3, maxWorkflowJobs: 2,
+    rateLimit: { workflowDispatch: { limit: 1, windowMs: 60000 } },
+  });
+  t.after(() => { server.closeAllConnections(); return new Promise(resolve => server.close(resolve)); });
+  const base = `http://127.0.0.1:${server.address().port}`;
+  const headers = { Authorization: `Bearer ${capability.credential}` };
+  const browser = await fetch(`${base}/o/${org.id}/p/${project.id}/actions/F1/dispatch`, {
+    method: 'POST', headers, redirect: 'manual', body: new URLSearchParams({ event: 'push', eventId: 'fixture' }),
+  });
+  assert.equal(browser.status, 303);
+  assert.equal(calls[0].maxQueueDepth, 3);
+  assert.equal(calls[0].maxWorkflowJobs, 2);
+  const api = await fetch(`${base}/api/v1/orgs/${org.id}/projects/${project.id}/workflows/F1/dispatch`, {
+    method: 'POST', headers: { ...headers, 'Content-Type': 'application/json' }, body: '{"event":"push"}',
+  });
+  assert.equal(api.status, 429);
+  assert.equal(calls.length, 1);
+});
+
 test('local management UI covers repositories, workflows, runs, and settings', async () => {
   const { src, org, project } = freshSource();
   const { repo, head } = seedRepo(src, org.id, project.id);

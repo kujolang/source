@@ -48,6 +48,21 @@ workflow batches and the dispatch audit together: a later queue-capacity or audi
 failure rolls back the whole dispatch. Retry with the same event ID to retain
 idempotency after an uncertain response.
 
+Browser and JSON dispatch share the configured per-client admission limit
+and use the same queue-depth and fanout settings. Native workflow job
+identifiers, when present, must be strings. Recreate older definitions
+that used numeric, boolean, or empty identifiers with explicit string IDs.
+
+YAML imports read at most 1,000,000 UTF-8 bytes from Git before parsing.
+Imports accept plain event names and empty event option mappings. Source
+reports event filters, schedules with options, matrices, conditions,
+reusable workflow calls and unsupported execution settings before
+storing a definition. Each imported step requires a single `run` or
+`uses` field. Runner labels, job environment and permissions are retained
+as imported metadata. The operator's worker configuration controls the
+execution environment. Existing stored imports should be compared with
+their original YAML before reusing a definition with those controls.
+
 YAML imports reject cyclic aliases and bound the expanded document to 1,000,000
 JSON bytes, 100,000 visited values and 64 nesting levels. Ordinary shared aliases
 remain supported. Oversized execution commands, action references, runner names

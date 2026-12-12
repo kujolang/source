@@ -29,6 +29,17 @@ test('workflow payload validation bounds shared object expansion before serializ
   assert.throws(() => source()._validateWorkflow({ name: 'cyclic', triggers: ['push'], jobs: [{ kind: 'test', payload: cyclic }] }), /cycl/i);
 });
 
+test('native workflow job IDs must be strings with safe names', () => {
+  const base = { name: 'checks', triggers: ['push'] };
+  for (const jobId of [12, true, ['test'], '']) {
+    assert.throws(() => source()._validateWorkflow({ ...base, jobs: [{ kind: 'test', payload: { jobId } }] }), /job IDs/);
+  }
+  assert.doesNotThrow(() => source()._validateWorkflow({ ...base, jobs: [
+    { kind: 'test', payload: { jobId: 'test' } },
+    { kind: 'test', payload: { needs: ['test'] } },
+  ] }));
+});
+
 test('dispatch rejects aggregate fanout before enqueueing any workflow', async () => {
   let queued = 0;
   const src = source({ enqueueJobsAsync: async ({ jobs }) => { queued += jobs.length; return jobs; } });

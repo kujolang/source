@@ -824,9 +824,13 @@ export function createServer(src, { port = 8790, tls, host, trustProxy = false, 
         if (req.method === 'POST' && dispatch) {
           const g = await guard(src, req, ACTIONS.dispatch_workflow, { org: orgId, project: projectId });
           if (g) return loginPage(res, g.status, g.body.error);
+          const ip = clientAddress(req, trustProxy);
+          if (!(await limiter.allowAsync(`workflow:${ip}:${orgId}:${projectId}`, limits.workflowDispatch))) {
+            return loginPage(res, 429, 'rate limit exceeded');
+          }
           const body = await readLoginBody(req);
           const payload = typeof body.payload === 'string' ? JSON.parse(body.payload || '{}') : body.payload || {};
-          await src.dispatchWorkflowAsync({ orgId, projectId, workflowId: dispatch[1], event: body.event, eventId: body.eventId || null, payload });
+          await src.dispatchWorkflowAsync({ orgId, projectId, workflowId: dispatch[1], event: body.event, eventId: body.eventId || null, payload, maxQueueDepth: maxJobQueueDepth, maxWorkflowJobs });
           return redirect(res, `/o/${encodeURIComponent(orgId)}/p/${encodeURIComponent(projectId)}/actions/${encodeURIComponent(dispatch[1])}`);
         }
         const changeAction = managementPath.match(/^c\/([^/]+)\/(decision|evidence|evaluate|scan|canonical)$/);

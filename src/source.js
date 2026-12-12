@@ -38,7 +38,7 @@ import { IntegrationPlanner, digest } from './integration-planner.js';
 import { IntegrationBroker } from './integration-broker.js';
 import { VerificationDispatcher } from './verification-dispatcher.js';
 import { JobQueue, workflowJobKey } from './job-queue.js';
-import { translateGitHubActions } from './integrations/github-actions.js';
+import { MAX_WORKFLOW_YAML_BYTES, translateGitHubActions } from './integrations/github-actions.js';
 import { KeyedSemaphore, Semaphore, mapConcurrent } from './concurrency.js';
 
 const DEFAULT_HUMAN_SESSION_TTL_MS = 24 * 60 * 60 * 1000;
@@ -1755,13 +1755,13 @@ export class Source {
       throw new Error('workflow triggers must contain 1-32 safe event names');
     }
     if (!Array.isArray(jobs) || jobs.length < 1 || jobs.length > 100) throw new Error('workflow jobs must contain 1-100 steps');
-    const jobIdList = jobs.map((job, index) => job?.payload?.jobId || String(index));
+    const jobIdList = jobs.map((job, index) => job?.payload?.jobId ?? String(index));
     const jobIds = new Set(jobIdList);
     if (jobIds.size !== jobIdList.length) throw new Error('workflow job IDs must be unique');
     const edges = new Map();
     for (const [index, job] of jobs.entries()) {
       if (!job || typeof job.kind !== 'string' || !/^[A-Za-z0-9_.:-]{1,120}$/.test(job.kind)) throw new Error('workflow job kinds must be safe event names');
-      if (!/^[A-Za-z0-9_.:-]{1,120}$/.test(jobIdList[index])) throw new Error('workflow job IDs must be safe event names');
+      if (typeof jobIdList[index] !== 'string' || !/^[A-Za-z0-9_.:-]{1,120}$/.test(jobIdList[index])) throw new Error('workflow job IDs must be safe event names');
       assertJsonBudget(job.payload ?? {}, { maxBytes: 16 * 1024, label: 'workflow job payload' });
       const needs = job.payload?.needs == null ? [] : Array.isArray(job.payload.needs) ? job.payload.needs : [job.payload.needs];
       if (needs.length > 100 || needs.some((dependency) => typeof dependency !== 'string' || !jobIds.has(dependency))) {
@@ -1813,7 +1813,13 @@ export class Source {
     // caller-controlled `repoId` from escaping the project with `..` segments.
     const repo = await this.resolveRepositoryAsync(orgId, projectId, repoId);
     if (!repo) throw new Error(`repository not found: ${repoId}`);
-    const raw = await new GitRepo(repo.barePath).showFileAsync(ref, workflowPath);
+    let raw;
+    try {
+      raw = await new GitRepo(repo.barePath).showFileAsync(ref, workflowPath, { maxBytes: MAX_WORKFLOW_YAML_BYTES });
+    } catch (error) {
+      if (error.code === 'ERR_CHILD_PROCESS_STDIO_MAXBUFFER') throw new Error('workflow YAML exceeds the Git import byte limit');
+      throw error;
+    }
     const translated = translateGitHubActions(raw, { path: workflowPath, repoId, ref });
     return this.createWorkflowAsync({ orgId, projectId, ...translated });
   }
@@ -1871,7 +1877,7 @@ export class Source {
     return this._asyncTransaction(async () => {
       const runs = [];
       for (const workflow of workflows) {
-        const jobKeys = new Map(workflow.jobs.map((definition, step) => [definition.payload?.jobId || String(step), workflowJobKey(orgId, projectId, workflow.id, resolvedEventId, step)]));
+        const jobKeys = new Map(workflow.jobs.map((definition, step) => [definition.payload?.jobId ?? String(step), workflowJobKey(orgId, projectId, workflow.id, resolvedEventId, step)]));
         const definitions = workflow.jobs.map((definition, step) => ({
             kind: definition.kind,
             payload: { workflowId: workflow.id, workflowVersion: workflow.version, event, eventId: resolvedEventId, step, input: payload, parameters: definition.payload },

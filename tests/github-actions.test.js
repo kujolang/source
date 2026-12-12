@@ -1,7 +1,10 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { translateGitHubActions } from '../src/integrations/github-actions.js';
-import { freshSource } from './helpers.js';
+import { mkdirSync, writeFileSync } from 'node:fs';
+import path from 'node:path';
+import { execFileSync } from 'node:child_process';
+import { MAX_WORKFLOW_YAML_BYTES, translateGitHubActions } from '../src/integrations/github-actions.js';
+import { freshSource, seedRepo } from './helpers.js';
 
 test('GitHub Actions translation preserves bounded step data without executing it', () => {
   const workflow = translateGitHubActions(`
@@ -43,4 +46,32 @@ test('workflow import resolves repositories through project membership', async (
     }),
     /repository not found/,
   );
+});
+
+test('workflow import reports unsupported control flow and rejects malformed steps', () => {
+  const steps = 'steps: [{run: echo ok}]';
+  assert.throws(() => translateGitHubActions(`on: {push: {branches: [main]}}\njobs: {test: {${steps}}}`), /event options are unsupported/);
+  for (const control of ['if: false', 'strategy: {matrix: {runtime: [node]}}', 'continue-on-error: true']) {
+    assert.throws(() => translateGitHubActions(`on: push\njobs: {test: {${control}, ${steps}}}`), /unsupported GitHub Actions control/);
+  }
+  for (const step of ['{name: metadata}', '{run: 42, uses: action@v1}', '{run: echo ok, uses: action@v1}']) {
+    assert.throws(() => translateGitHubActions(`on: push\njobs: {test: {steps: [${step}]}}`), /exactly one nonempty/);
+  }
+  assert.throws(() => translateGitHubActions('#' + 'é'.repeat(MAX_WORKFLOW_YAML_BYTES / 2)), /bounded UTF-8/);
+});
+
+test('oversized workflow imports stop at the Git byte boundary before creating a definition', async () => {
+  const { src, org, project } = freshSource();
+  const { repo, work } = seedRepo(src, org.id, project.id);
+  const directory = path.join(work, '.github', 'workflows');
+  mkdirSync(directory, { recursive: true });
+  const yaml = 'on: push\njobs: {test: {steps: [{run: echo ok}]}}\n#';
+  writeFileSync(path.join(directory, 'large.yml'), yaml + 'x'.repeat(MAX_WORKFLOW_YAML_BYTES));
+  for (const args of [['add', '.'], ['commit', '-m', 'workflow fixture'], ['push', 'origin', 'main']]) {
+    execFileSync('git', ['-C', work, ...args], { stdio: 'pipe' });
+  }
+  await assert.rejects(src.importGitHubWorkflowAsync({
+    orgId: org.id, projectId: project.id, repoId: repo.id, path: '.github/workflows/large.yml',
+  }), /Git import byte limit/);
+  assert.deepEqual(await src.listWorkflowsAsync(org.id, project.id), []);
 });

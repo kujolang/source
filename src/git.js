@@ -259,11 +259,13 @@ export class GitRepo {
     try { await runAsync(['cat-file', '-e', `${hash}^{commit}`], { cwd: this.barePath }); return true; } catch { return false; }
   }
 
-  async showFileAsync(ref, filePath) {
+  async showFileAsync(ref, filePath, { maxBytes } = {}) {
     validateRevision(ref);
     if (typeof ref !== 'string' || !/^[A-Za-z0-9._/@-]{1,200}$/.test(ref)) throw new Error('invalid Git ref');
     if (typeof filePath !== 'string' || filePath.includes('..') || filePath.startsWith('/') || filePath.includes(':')) throw new Error('invalid repository file path');
-    return runAsync(['show', `${ref}:${filePath}`], { cwd: this.barePath, trim: false });
+    const options = { cwd: this.barePath, trim: false };
+    if (maxBytes !== undefined) options.maxBuffer = maxBytes;
+    return runAsync(['show', `${ref}:${filePath}`], options);
   }
 
   async readBlobPreviewAsync(ref, filePath, maxBytes) {
