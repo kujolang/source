@@ -60,6 +60,7 @@ test('submit replays only explicit pre-admission rejection, never uncertain muta
 });
 
 test('server marks throttled submit before mutation and client waits for admission', async (t) => {
+  t.mock.timers.enable({ apis: ['Date'], now: new Date() });
   const { freshSource } = await import('./helpers.js');
   const { startServer } = await import('../src/api.js');
   const { src, org } = freshSource();
@@ -75,7 +76,13 @@ test('server marks throttled submit before mutation and client waits for admissi
   assert.equal(denied.status, 429); assert.equal(denied.headers.get('retry-after'), '1');
   assert.equal((await denied.json()).retryable, true); assert.equal(mutations, 1);
   const events = [];
-  const result = await submitRequest(url, options, { retry: new ClientRetry({ maxElapsedMs: 5000, random: () => 0, onRetry: (event) => events.push(event) }) });
+  const retry = new ClientRetry({
+    maxElapsedMs: 5000,
+    random: () => 0,
+    onRetry: (event) => events.push(event),
+    sleep: async (ms) => t.mock.timers.setTime(Date.now() + ms),
+  });
+  const result = await submitRequest(url, options, { retry });
   assert.equal(result.change.id, 'C2'); assert.equal(mutations, 2); assert.equal(events.length, 1);
   assert.equal(events[0].delayMs, 1000);
 });
