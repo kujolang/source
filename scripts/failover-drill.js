@@ -4,27 +4,21 @@
 // the transactional feed to a peer, and measures time until the peer reads it.
 
 import { PostgresStore } from '../src/postgres-store.js';
-
-function flag(args, name) {
-  const index = args.indexOf(name);
-  return index >= 0 ? args[index + 1] : undefined;
-}
+import { boundedReplicationInteger, replicationOptions } from './lib/replication-options.js';
 
 function usage() {
   process.stdout.write('Usage: node scripts/failover-drill.js --source-url <dsn> --target-url <dsn> [--source-schema source] [--target-schema source] [--source-id primary] [--timeout-ms N] [--max-rto-ms N]\n');
 }
 
 async function main() {
-  const args = process.argv.slice(2);
-  const sourceDsn = flag(args, '--source-url');
-  const targetDsn = flag(args, '--target-url');
-  if (!args.length || args.includes('--help')) return usage();
-  if (!sourceDsn || !targetDsn) throw new Error('--source-url and --target-url are required');
-  const sourceSchema = flag(args, '--source-schema') || 'source';
-  const targetSchema = flag(args, '--target-schema') || 'source';
-  const sourceId = flag(args, '--source-id') || sourceSchema;
-  const timeoutMs = Math.min(10 * 60_000, Math.max(1_000, Math.trunc(Number(flag(args, '--timeout-ms')) || 60_000)));
-  const maxRtoMs = flag(args, '--max-rto-ms') == null ? null : Math.min(timeoutMs, Math.max(1, Math.trunc(Number(flag(args, '--max-rto-ms')) || 1)));
+  const options = replicationOptions(process.argv.slice(2), {
+    'timeout-ms': { type: 'string' }, 'max-rto-ms': { type: 'string' },
+  });
+  if (!options) return usage();
+  const { 'source-url': sourceDsn, 'target-url': targetDsn, 'source-schema': sourceSchema = 'source', 'target-schema': targetSchema = 'source' } = options;
+  const sourceId = options['source-id'] ?? sourceSchema;
+  const timeoutMs = boundedReplicationInteger(options['timeout-ms'], 'timeout-ms', 60_000, 1000, 600_000);
+  const maxRtoMs = boundedReplicationInteger(options['max-rto-ms'], 'max-rto-ms', null, 1, timeoutMs);
   if (sourceDsn === targetDsn && sourceSchema === targetSchema) throw new Error('source and target Postgres stores must be distinct');
 
   const source = new PostgresStore({ dsn: sourceDsn, schema: sourceSchema });
