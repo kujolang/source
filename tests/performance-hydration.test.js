@@ -64,7 +64,7 @@ test('project rendering bounds reads and preserves all repository cards and orde
     getProjectAsync: async () => ({ id: 'P1', name: 'p', repositories: ids }),
     listWorkAsync: async () => [],
     listChangesAsync: async () => [],
-    listWorkflowsAsync: async () => [],
+    getWorkflowOverviewAsync: async () => ({ count: 0, workflows: [] }),
     getRepositoryAsync: async (o, p, id) => { peak = Math.max(peak, ++active); await turn(); active--; return { id, name: id, defaultBranch: 'main', visibility: 'private' }; },
   });
   const html = await renderProjectAsync(src, 'O1', 'P1');
@@ -79,7 +79,7 @@ test('project rendering drains admitted reads before propagating a failure', asy
     getProjectAsync: async () => ({ repositories: Array.from({ length: 1000 }, (_, i) => i) }),
     listWorkAsync: async () => [],
     listChangesAsync: async () => [],
-    listWorkflowsAsync: async () => [],
+    getWorkflowOverviewAsync: async () => ({ count: 0, workflows: [] }),
     getRepositoryAsync: async (o, p, id) => { active++; try { await turn(); if (id === 0) throw Error('read fault'); return null; } finally { active--; } },
   });
   await assert.rejects(renderProjectAsync(src, 'O1', 'P1'), /read fault/); assert.equal(active, 0);

@@ -1823,12 +1823,22 @@ export class Source {
     return typeof this.store.readJsonAsync === 'function' ? this.store.readJsonAsync(rel) : this.store.readJson(rel);
   }
 
-  async listWorkflowsAsync(orgId, projectId, { cursor, limit } = {}) {
+  async _listWorkflowIdsAsync(orgId, projectId, options) {
     const rel = `${this._projectRel(orgId, projectId)}/workflows`;
-    const ids = typeof this.store.listJsonAsync === 'function'
-      ? await this.store.listJsonAsync(rel, { cursor, limit })
-      : this.store.listJson(rel, { cursor, limit });
+    return typeof this.store.listJsonAsync === 'function'
+      ? this.store.listJsonAsync(rel, options)
+      : this.store.listJson(rel, options);
+  }
+
+  async listWorkflowsAsync(orgId, projectId, { cursor, limit } = {}) {
+    const ids = await this._listWorkflowIdsAsync(orgId, projectId, { cursor, limit });
     return (await readJsonBatch(this.store, ids.map((id) => this._workflowRel(orgId, projectId, id)))).filter(Boolean);
+  }
+
+  async getWorkflowOverviewAsync(orgId, projectId) {
+    const ids = await this._listWorkflowIdsAsync(orgId, projectId, { limit: 1000 });
+    const paths = ids.slice(0, 5).map(id => this._workflowRel(orgId, projectId, id));
+    return { count: ids.length, workflows: (await readJsonBatch(this.store, paths)).filter(Boolean) };
   }
 
   async dispatchWorkflowAsync({ orgId, projectId, workflowId = null, event, eventId = null, payload = {}, maxQueueDepth = 100_000, maxWorkflowJobs = 1_000 }) {
