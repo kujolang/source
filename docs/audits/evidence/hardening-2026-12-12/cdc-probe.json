@@ -1,0 +1,23 @@
+{
+  "fixture": "resume a 10,000-event cursor with two new events",
+  "before": {
+    "pages": 2,
+    "events": 502,
+    "receipt": {
+      "status": "replicated",
+      "sourceId": "fixture",
+      "cursor": 10002,
+      "applied": 2
+    }
+  },
+  "after": {
+    "pages": 1,
+    "events": 2,
+    "receipt": {
+      "status": "replicated",
+      "sourceId": "fixture",
+      "cursor": 10002,
+      "applied": 2
+    }
+  }
+}
