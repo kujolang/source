@@ -18,7 +18,8 @@ async function main() {
   const args = process.argv.slice(2);
   const sourceDsn = flag(args, '--source-url');
   const targetDsn = flag(args, '--target-url');
-  if (args.includes('--help') || !sourceDsn || !targetDsn) return usage();
+  if (!args.length || args.includes('--help')) return usage();
+  if (!sourceDsn || !targetDsn) throw new Error('--source-url and --target-url are required');
   const sourceSchema = flag(args, '--source-schema') || 'source';
   const targetSchema = flag(args, '--target-schema') || 'source';
   const sourceId = flag(args, '--source-id') || sourceSchema;
@@ -35,23 +36,33 @@ async function main() {
   let applied = 0;
   let sourceSequence = null;
   try {
+    cursor = await target.getReplicationCursorAsync(sourceId);
     await source.writeJsonAsync(sentinelPath, sentinel);
-    while (Date.now() - startedAt < timeoutMs) {
-      const page = await source.listReplicationEventsAsync({ afterSeq: cursor, limit: 500 });
+    const remaining = timeoutMs - (Date.now() - startedAt);
+    if (remaining < 1) throw new Error(`failover drill timed out after ${timeoutMs}ms`);
+    const throughSeq = await source.getReplicationWatermarkAsync({ lockTimeoutMs: Math.min(10_000, remaining) });
+    if (cursor > throughSeq) throw new Error('replication cursor is ahead of the source watermark');
+    while (cursor < throughSeq && Date.now() - startedAt < timeoutMs) {
+      const page = await source.listReplicationEventsAsync({ afterSeq: cursor, limit: 500, throughSeq });
       if (!page.events.length) break;
       const event = page.events.find((candidate) => candidate.path === sentinelPath);
       if (event) sourceSequence = Number(event.seq);
-      const result = await target.applyReplicationEventsAsync({ sourceId, events: page.events });
+      if (Date.now() - startedAt >= timeoutMs) break;
+      const result = await target.applyReplicationEventsAsync({ sourceId, events: page.events, throughSeq });
       cursor = result.cursor;
       applied += result.applied;
-      if (await target.readJsonAsync(sentinelPath)) {
+      const observed = await target.readJsonAsync(sentinelPath);
+      if (observed) {
+        if (observed.id !== sentinel.id || observed.kind !== sentinel.kind || observed.createdAt !== sentinel.createdAt) {
+          throw new Error('failover drill sentinel did not match the source');
+        }
         const rtoMs = Date.now() - startedAt;
-        const output = { status: maxRtoMs != null && rtoMs > maxRtoMs ? 'failed' : 'passed', sourceId, sentinelPath, sourceSequence, cursor, applied, rtoMs, maxRtoMs };
+        const output = { status: rtoMs >= timeoutMs || (maxRtoMs != null && rtoMs > maxRtoMs) ? 'failed' : 'passed', sourceId, sentinelPath, sourceSequence, cursor, applied, rtoMs, maxRtoMs };
         process.stdout.write(`${JSON.stringify(output, null, 2)}\n`);
+        if (rtoMs >= timeoutMs) throw new Error(`failover drill timed out after ${timeoutMs}ms`);
         if (output.status === 'failed') throw new Error(`RTO budget exceeded: ${rtoMs}ms > ${maxRtoMs}ms`);
         return;
       }
-      if (!page.hasMore) await new Promise((resolve) => setTimeout(resolve, 100));
     }
     throw new Error(`failover drill timed out after ${timeoutMs}ms`);
   } finally {
