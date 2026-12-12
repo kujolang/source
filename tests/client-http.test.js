@@ -31,13 +31,23 @@ test('submission redirects never receive a second request or forwarded credentia
   assert.equal(calls, 1);
 });
 
-for (const stage of ['headers', 'body']) test(`deadline aborts a stalled ${stage} exchange and closes the connection`, async (t) => {
+for (const stage of ['headers', 'body']) test(`abort cancels a stalled ${stage} exchange and closes the connection`, { timeout: 5000 }, async (t) => {
+  const started = Promise.withResolvers();
   const closed = Promise.withResolvers();
+  const controller = new AbortController();
   const url = await server(t, (req, res) => {
     req.socket.once('close', closed.resolve);
-    if (stage === 'body') { res.writeHead(200); res.write('{'); }
+    if (stage === 'body') {
+      res.writeHead(200);
+      res.write('{', started.resolve);
+    } else {
+      started.resolve();
+    }
   });
-  await assert.rejects(() => submitHttpRequest(url, { signal: AbortSignal.timeout(100) }), /abort|truncated/i);
+  const request = assert.rejects(submitHttpRequest(url, { signal: controller.signal }), /abort|truncated/i);
+  await started.promise;
+  controller.abort();
+  await request;
   await closed.promise;
 });
 
