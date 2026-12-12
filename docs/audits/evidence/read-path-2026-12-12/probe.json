@@ -1,0 +1,166 @@
+{
+  "measurements": {
+    "small.txt": {
+      "baseline": [
+        {
+          "ms": 68.97,
+          "htmlBytes": 2024,
+          "linesRendered": 3,
+          "digest": "e2dd72c2f3ce11fea2b2a9468867d1b37d06660a0c43b379fa41eb05b951d83a",
+          "explicitLimit": false
+        },
+        {
+          "ms": 80.63,
+          "htmlBytes": 2024,
+          "linesRendered": 3,
+          "digest": "e2dd72c2f3ce11fea2b2a9468867d1b37d06660a0c43b379fa41eb05b951d83a",
+          "explicitLimit": false
+        },
+        {
+          "ms": 65.85,
+          "htmlBytes": 2024,
+          "linesRendered": 3,
+          "digest": "e2dd72c2f3ce11fea2b2a9468867d1b37d06660a0c43b379fa41eb05b951d83a",
+          "explicitLimit": false
+        },
+        {
+          "ms": 70.45,
+          "htmlBytes": 2024,
+          "linesRendered": 3,
+          "digest": "e2dd72c2f3ce11fea2b2a9468867d1b37d06660a0c43b379fa41eb05b951d83a",
+          "explicitLimit": false
+        },
+        {
+          "ms": 63.5,
+          "htmlBytes": 2024,
+          "linesRendered": 3,
+          "digest": "e2dd72c2f3ce11fea2b2a9468867d1b37d06660a0c43b379fa41eb05b951d83a",
+          "explicitLimit": false
+        }
+      ],
+      "implementation": [
+        {
+          "ms": 66.69,
+          "htmlBytes": 2024,
+          "linesRendered": 3,
+          "digest": "e2dd72c2f3ce11fea2b2a9468867d1b37d06660a0c43b379fa41eb05b951d83a",
+          "explicitLimit": false
+        },
+        {
+          "ms": 68.75,
+          "htmlBytes": 2024,
+          "linesRendered": 3,
+          "digest": "e2dd72c2f3ce11fea2b2a9468867d1b37d06660a0c43b379fa41eb05b951d83a",
+          "explicitLimit": false
+        },
+        {
+          "ms": 61.45,
+          "htmlBytes": 2024,
+          "linesRendered": 3,
+          "digest": "e2dd72c2f3ce11fea2b2a9468867d1b37d06660a0c43b379fa41eb05b951d83a",
+          "explicitLimit": false
+        },
+        {
+          "ms": 66.7,
+          "htmlBytes": 2024,
+          "linesRendered": 3,
+          "digest": "e2dd72c2f3ce11fea2b2a9468867d1b37d06660a0c43b379fa41eb05b951d83a",
+          "explicitLimit": false
+        },
+        {
+          "ms": 63.22,
+          "htmlBytes": 2024,
+          "linesRendered": 3,
+          "digest": "e2dd72c2f3ce11fea2b2a9468867d1b37d06660a0c43b379fa41eb05b951d83a",
+          "explicitLimit": false
+        }
+      ]
+    },
+    "large.txt": {
+      "baseline": [
+        {
+          "ms": 97.07,
+          "htmlBytes": 874517,
+          "linesRendered": 5001,
+          "digest": "79d8a3471869a65cd64326d38221e9c30c54b929f40413094f2370d15b366edf",
+          "explicitLimit": false
+        },
+        {
+          "ms": 82.06,
+          "htmlBytes": 874517,
+          "linesRendered": 5001,
+          "digest": "79d8a3471869a65cd64326d38221e9c30c54b929f40413094f2370d15b366edf",
+          "explicitLimit": false
+        },
+        {
+          "ms": 287.4,
+          "htmlBytes": 874517,
+          "linesRendered": 5001,
+          "digest": "79d8a3471869a65cd64326d38221e9c30c54b929f40413094f2370d15b366edf",
+          "explicitLimit": false
+        },
+        {
+          "ms": 121.71,
+          "htmlBytes": 874517,
+          "linesRendered": 5001,
+          "digest": "79d8a3471869a65cd64326d38221e9c30c54b929f40413094f2370d15b366edf",
+          "explicitLimit": false
+        },
+        {
+          "ms": 111.31,
+          "htmlBytes": 874517,
+          "linesRendered": 5001,
+          "digest": "79d8a3471869a65cd64326d38221e9c30c54b929f40413094f2370d15b366edf",
+          "explicitLimit": false
+        }
+      ],
+      "implementation": [
+        {
+          "ms": 240.96,
+          "htmlBytes": 1627,
+          "linesRendered": 0,
+          "digest": "5da232d33a590458cbfdcd528dff71c648b921bbd935cbaa0bb8a25a26f0a8f6",
+          "explicitLimit": true
+        },
+        {
+          "ms": 62.39,
+          "htmlBytes": 1627,
+          "linesRendered": 0,
+          "digest": "5da232d33a590458cbfdcd528dff71c648b921bbd935cbaa0bb8a25a26f0a8f6",
+          "explicitLimit": true
+        },
+        {
+          "ms": 69.25,
+          "htmlBytes": 1627,
+          "linesRendered": 0,
+          "digest": "5da232d33a590458cbfdcd528dff71c648b921bbd935cbaa0bb8a25a26f0a8f6",
+          "explicitLimit": true
+        },
+        {
+          "ms": 79.52,
+          "htmlBytes": 1627,
+          "linesRendered": 0,
+          "digest": "5da232d33a590458cbfdcd528dff71c648b921bbd935cbaa0bb8a25a26f0a8f6",
+          "explicitLimit": true
+        },
+        {
+          "ms": 68.79,
+          "htmlBytes": 1627,
+          "linesRendered": 0,
+          "digest": "5da232d33a590458cbfdcd528dff71c648b921bbd935cbaa0bb8a25a26f0a8f6",
+          "explicitLimit": true
+        }
+      ]
+    }
+  },
+  "projectWorkflows": {
+    "baseline": {
+      "hydrated": 1000,
+      "digest": "893c3429301a8b5a30ccf1b032e6828b66f54561eea99455397f345f5fd09f65"
+    },
+    "implementation": {
+      "hydrated": 5,
+      "digest": "893c3429301a8b5a30ccf1b032e6828b66f54561eea99455397f345f5fd09f65"
+    }
+  }
+}
