@@ -1118,13 +1118,38 @@ class PostgresStore {
   // Ordered, transactional CDC seam for a deployment's native replication or
   // consensus consumer. The event is committed with the compatibility record
   // and normalized projections, so a cursor never observes a partial write.
-  async listReplicationEventsAsync({ afterSeq = 0, limit = 1_000 } = {}) {
+  async getReplicationWatermarkAsync({ lockTimeoutMs = 10_000 } = {}) {
+    if (!Number.isSafeInteger(lockTimeoutMs) || lockTimeoutMs < 1 || lockTimeoutMs > 60_000) throw new Error('invalid replication lock timeout');
+    if (this._asyncTransaction.getStore()) throw new Error('replication watermark requires its own transaction');
+    const table = this._qualified('replication_events');
+    return this.transactionAsync(async () => {
+      // Wait for existing inserts and prevent new ones until the committed
+      // maximum is sampled. Read committed takes a fresh snapshot after lock
+      // acquisition even when a lower-numbered transaction just committed.
+      await this._runAsync('SET TRANSACTION ISOLATION LEVEL READ COMMITTED');
+      await this._runAsync(`SET LOCAL lock_timeout = '${lockTimeoutMs}ms'`);
+      await this._runAsync(`LOCK TABLE ${table} IN SHARE MODE`);
+      const value = await this._runAsync(`
+        SELECT COALESCE((SELECT MAX(seq) FROM ${table}), 0)
+        FROM pg_catalog.pg_sequence
+        WHERE seqrelid = pg_catalog.pg_get_serial_sequence(${escapeSqlLiteral(table)}, 'seq')::regclass
+          AND seqcache = 1 AND seqincrement = 1 AND NOT seqcycle
+      `);
+      if (value === '') throw new Error('replication sequence must be ascending, uncached and noncycling');
+      const watermark = Number(value);
+      if (!Number.isSafeInteger(watermark) || watermark < 0) throw new Error('replication watermark is invalid');
+      return watermark;
+    });
+  }
+
+  async listReplicationEventsAsync({ afterSeq = 0, limit = 1_000, throughSeq = null } = {}) {
     const cursor = Math.max(0, Math.trunc(Number(afterSeq) || 0));
+    if (!Number.isSafeInteger(cursor) || (throughSeq !== null && (!Number.isSafeInteger(throughSeq) || throughSeq < 0))) throw new Error('replication page bounds are invalid');
     const pageSize = Math.min(1_000, Math.max(1, Math.trunc(Number(limit) || 1)));
     const rows = await this._fetchJsonRowsAsync(`
       SELECT seq, operation, path, kind, org_id AS "orgId", project_id AS "projectId", entity_id AS "entityId", previous_hash AS "previousHash", current_hash AS "currentHash", json, created_at AS "createdAt"
       FROM ${this._qualified('replication_events')}
-      WHERE seq > ${cursor}
+      WHERE seq > ${cursor}${throughSeq === null ? '' : ` AND seq <= ${throughSeq}`}
       ORDER BY seq
       LIMIT ${pageSize + 1}
     `);
@@ -1149,9 +1174,18 @@ class PostgresStore {
     return cursor;
   }
 
-  async applyReplicationEventsAsync({ sourceId, events } = {}) {
+  async applyReplicationEventsAsync({ sourceId, events, throughSeq = null } = {}) {
     const key = this._replicationCursorKey(sourceId);
     if (!Array.isArray(events) || events.length > 1_000) throw new Error('replication event batch must contain 0-1000 events');
+    if (throughSeq !== null) {
+      if (!Number.isSafeInteger(throughSeq) || throughSeq < 0) throw new Error('replication watermark is invalid');
+      let previous = 0;
+      for (const event of events) {
+        const sequence = Number(event?.seq);
+        if (!Number.isSafeInteger(sequence) || sequence <= previous || sequence > throughSeq) throw new Error('invalid event order or sequence outside the replication watermark');
+        previous = sequence;
+      }
+    }
     return this.transactionAsync(async () => {
       // Serialize importers even before the first cursor row exists. Reading
       // the cursor in a separate statement after locking gives a fresh snapshot.
@@ -1167,7 +1201,7 @@ class PostgresStore {
         const sequence = Number(event?.seq);
         if (!Number.isSafeInteger(sequence) || sequence < 1) throw new Error('replication event sequence is invalid');
         if (sequence <= cursor) continue;
-        if (sequence !== cursor + 1) {
+        if (throughSeq === null && sequence !== cursor + 1) {
           const error = new Error(`replication event gap: expected ${cursor + 1}, received ${sequence}`);
           error.code = 'REPLICATION_GAP';
           throw error;

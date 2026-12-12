@@ -18,13 +18,76 @@ test('concurrent metadata importers advance one durable cursor and resume from i
   assert.equal(await target.getReplicationCursorAsync(sourceId), 1);
   assert.deepEqual(await target.readJsonAsync('sample.json'), { n: 1 });
   const pages = [];
-  const source = { async listReplicationEventsAsync({ afterSeq }) {
-    pages.push(afterSeq);
-    return { events: [], hasMore: false };
-  } };
+  const source = {
+    async getReplicationWatermarkAsync() { return 1; },
+    async listReplicationEventsAsync({ afterSeq }) {
+      pages.push(afterSeq);
+      return { events: [], hasMore: false };
+    },
+  };
   assert.deepEqual(await replicatePostgres(source, target, { sourceId, batchSize: 500 }),
     { sourceId, status: 'replicated', cursor: 1, applied: 0 });
-  assert.deepEqual(pages, [1]);
+  assert.deepEqual(pages, []);
+});
+
+test('metadata replay resumes past rolled-back allocations and fences its upper bound', { skip: !dsn }, async t => {
+  const prefix = `source_watermark_${process.pid}_${Date.now()}`;
+  const source = new PostgresStore({ dsn, schema: prefix });
+  const target = new PostgresStore({ dsn, schema: prefix + '_peer' });
+  t.after(async () => {
+    await source.pool.query(`DROP SCHEMA "${source.schema}", "${target.schema}" CASCADE`);
+    await Promise.all([source.closeAsync(), target.closeAsync()]);
+  });
+  await source.writeJsonAsync('first.json', { n: 1 });
+  await replicatePostgres(source, target, { sourceId: 'primary', batchSize: 1 });
+  await assert.rejects(source.transactionAsync(async () => {
+    await source.writeJsonAsync('discarded.json', { n: 2 });
+    throw new Error('rollback fixture');
+  }), /rollback fixture/);
+  await source.writeJsonAsync('third.json', { n: 3 });
+  const throughSeq = await source.getReplicationWatermarkAsync();
+  assert.equal(throughSeq, 3);
+  await source.writeJsonAsync('fourth.json', { n: 4 });
+  const page = await source.listReplicationEventsAsync({ afterSeq: 1, throughSeq });
+  assert.deepEqual(page.events.map(event => event.seq), [3]);
+  await assert.rejects(target.applyReplicationEventsAsync({ sourceId: 'primary', events: page.events }), { code: 'REPLICATION_GAP' });
+  await assert.rejects(target.applyReplicationEventsAsync({ sourceId: 'primary', events: page.events, throughSeq: 2 }), /outside the replication watermark/);
+  assert.deepEqual(await target.applyReplicationEventsAsync({ sourceId: 'primary', events: page.events, throughSeq }),
+    { sourceId: 'primary', cursor: 3, applied: 1 });
+  assert.deepEqual(await replicatePostgres(source, target, { sourceId: 'primary', batchSize: 1 }),
+    { status: 'replicated', sourceId: 'primary', cursor: 4, applied: 1 });
+  assert.equal(await target.readJsonAsync('discarded.json'), null);
+  assert.deepEqual(await target.readJsonAsync('fourth.json'), { n: 4 });
+});
+
+test('watermark waits for an uncommitted lower sequence before sampling', { skip: !dsn }, async t => {
+  const schema = `source_visible_${process.pid}_${Date.now()}`;
+  const store = new PostgresStore({ dsn, schema });
+  t.after(async () => { await store.pool.query(`DROP SCHEMA "${schema}" CASCADE`); await store.closeAsync(); });
+  const writer = await store.pool.connect();
+  const table = `"${schema}".replication_events`;
+  const insert = `INSERT INTO ${table} (operation, path, kind, json) VALUES ('upsert', $1, 'unknown', '{}')`;
+  let watermark;
+  try {
+    await writer.query('BEGIN');
+    await writer.query(insert, ['first.json']);
+    await store.pool.query(insert, ['second.json']);
+    watermark = store.getReplicationWatermarkAsync();
+    // Observe the real waiting lock before releasing the producer.
+    for (let attempt = 0; ; attempt++) {
+      const { rows } = await store.pool.query(
+        "SELECT 1 FROM pg_locks WHERE relation = $1::regclass AND mode = 'ShareLock' AND NOT granted", [table]);
+      if (rows.length) break;
+      assert.ok(attempt < 500, 'watermark did not wait for the producer');
+    }
+    await writer.query('COMMIT');
+    assert.equal(await watermark, 2);
+    assert.deepEqual((await store.listReplicationEventsAsync({ throughSeq: 2 })).events.map(event => event.seq), [1, 2]);
+  } finally {
+    await writer.query('ROLLBACK');
+    writer.release();
+    await watermark?.catch(() => {});
+  }
 });
 
 test('parallel transaction writes commit together and caught SQL failures cannot report success', { skip: !dsn }, async (t) => {

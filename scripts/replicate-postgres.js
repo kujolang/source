@@ -4,7 +4,7 @@
 // Multi-writer conflict resolution remains a deployment-level consensus concern.
 
 import { PostgresStore } from '../src/postgres-store.js';
-import { resolve } from 'node:path';
+import { realpathSync } from 'node:fs';
 import { fileURLToPath } from 'node:url';
 
 function flag(args, name) {
@@ -18,14 +18,16 @@ function usage() {
 
 export async function replicatePostgres(source, target, { sourceId, batchSize }) {
   let cursor = await target.getReplicationCursorAsync(sourceId);
+  const throughSeq = await source.getReplicationWatermarkAsync();
+  if (cursor > throughSeq) throw new Error('replication cursor is ahead of the source watermark');
   let applied = 0;
-  while (true) {
-    const page = await source.listReplicationEventsAsync({ afterSeq: cursor, limit: batchSize });
-    if (!page.events.length) break;
-    const result = await target.applyReplicationEventsAsync({ sourceId, events: page.events });
+  while (cursor < throughSeq) {
+    const page = await source.listReplicationEventsAsync({ afterSeq: cursor, limit: batchSize, throughSeq });
+    if (!page.events.length) throw new Error('replication watermark event is missing from the source');
+    const result = await target.applyReplicationEventsAsync({ sourceId, events: page.events, throughSeq });
+    if (result.cursor <= cursor) throw new Error('replication cursor did not advance');
     cursor = result.cursor;
     applied += result.applied;
-    if (!page.hasMore) break;
   }
   return { status: 'replicated', sourceId, cursor, applied };
 }
@@ -34,7 +36,8 @@ async function main() {
   const args = process.argv.slice(2);
   const sourceDsn = flag(args, '--source-url');
   const targetDsn = flag(args, '--target-url');
-  if (args.includes('--help') || !sourceDsn || !targetDsn) return usage();
+  if (!args.length || args.includes('--help')) return usage();
+  if (!sourceDsn || !targetDsn) throw new Error('--source-url and --target-url are required');
   const sourceSchema = flag(args, '--source-schema') || 'source';
   const targetSchema = flag(args, '--target-schema') || 'source';
   const sourceId = flag(args, '--source-id') || sourceSchema;
@@ -51,7 +54,7 @@ async function main() {
   }
 }
 
-if (process.argv[1] && resolve(process.argv[1]) === fileURLToPath(import.meta.url)) {
+if (process.argv[1] && realpathSync(process.argv[1], { throwIfNoEntry: false }) === fileURLToPath(import.meta.url)) {
   main().catch((error) => {
     process.stderr.write(`error: ${error.message}\n`);
     process.exitCode = 1;

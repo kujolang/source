@@ -238,10 +238,13 @@ npm run replicate:postgres -- \
 The target resumes from its committed cursor for the same source ID and
 serializes importers for that ID. It rejects divergent target writes using
 per-event predecessor hashes and avoids re-emitting imported events.
-If a source transaction rolls back after allocating a sequence number, the
-importer reports a gap and stops. Keep the cursor intact while investigating
-an interrupted feed, since a gap can also indicate an earlier transaction has
-yet to commit. Use native PostgreSQL replication for standby failover.
+Each run takes a short source-side table lock to sample a committed
+watermark. The lock waits for earlier inserts to commit or roll back.
+After releasing it, the importer reads only through that watermark and
+can resume across abandoned sequence numbers using the existing cursor.
+The source feed must stay append-only and use its default ascending
+`CACHE 1` sequence. Leave the feed intact and retry if acquisition exceeds
+the ten-second lock wait. Use native PostgreSQL replication for standby failover.
 
 Before declaring a multi-node deployment ready, verify the database side of the
 topology as well:
