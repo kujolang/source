@@ -20,6 +20,9 @@ function safeText(value, label, max = 16 * 1024) {
 }
 
 function normalizeTriggers(value) {
+  const raw = typeof value === 'string' ? [value] : Array.isArray(value) ? value : value && typeof value === 'object' ? Object.keys(value) : [];
+  const triggers = [...new Set(raw.map((event) => safeText(event, 'workflow event', 120)))];
+  if (!triggers.length || triggers.some((event) => !EVENT_NAMES.has(event))) throw new Error('workflow must use at least one supported GitHub event');
   if (value && typeof value === 'object' && !Array.isArray(value)) {
     for (const [event, options] of Object.entries(value)) {
       if (options !== null && (!options || typeof options !== 'object' || Array.isArray(options) || Object.keys(options).length)) {
@@ -27,9 +30,6 @@ function normalizeTriggers(value) {
       }
     }
   }
-  const raw = typeof value === 'string' ? [value] : Array.isArray(value) ? value : value && typeof value === 'object' ? Object.keys(value) : [];
-  const triggers = [...new Set(raw.map((event) => safeText(event, 'workflow event', 120)))];
-  if (!triggers.length || triggers.some((event) => !EVENT_NAMES.has(event))) throw new Error('workflow must use at least one supported GitHub event');
   return triggers;
 }
 
@@ -49,7 +49,7 @@ export function translateGitHubActions(raw, { path = '.github/workflows/workflow
   const jobs = Object.entries(document.jobs);
   if (!jobs.length || jobs.length > 100) throw new Error('workflow YAML must define 1-100 jobs');
   const translated = jobs.map(([jobId, definition]) => {
-    safeText(jobId, 'job id', 120);
+    if (!/^[A-Za-z0-9_.:-]{1,120}$/.test(jobId)) throw new Error('GitHub Actions job IDs must be safe names');
     if (!definition || typeof definition !== 'object' || Array.isArray(definition)) throw new Error(`job ${jobId} must be an object`);
     rejectControls(definition, 'job', ['if', 'uses', 'strategy', 'concurrency', 'environment', 'defaults', 'timeout-minutes', 'continue-on-error']);
     if (Array.isArray(definition.needs) && definition.needs.length > 100) throw new Error(`job ${jobId} has too many needs dependencies`);
