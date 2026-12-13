@@ -4,9 +4,29 @@ All notable changes to Source are recorded here.
 
 ## [Unreleased]
 
-- Bound standalone Git response headers separately from packfile data. Isolate server-side Git configuration and stop its process group on abort.
-- Keep Artifacts credentials on their configured Worker origin and verify ordinary binding and guard files with bounded reads.
-- Avoid rescanning active in-memory rate-limit buckets when the earliest expiry is still in the future.
+## [0.3.0] — 2026-12-13
+
+Source 0.3.0 hardens replication, workflow admission, Git transport and evidence
+handling. It also reduces storage and verification work on common read and write paths.
+
+- **Replication and recovery.** PostgreSQL metadata replay resumes at its durable cursor and reads through a committed watermark. Git peer mirroring verifies target refs before updates. Writer fencing tokens survive graceful release, and failover drills check replay against the committed feed.
+- **Workflows.** Browser and JSON dispatch share admission and queue limits. GitHub Actions imports reject unsupported execution controls, ambiguous steps and oversized YAML before storing a definition. New native workflow job IDs use safe strings. Existing stored definitions retain their dispatch identities.
+- **Security and integrity.** Git authorization uses the operation sent to Git, and explicit Source credentials stay out of Git arguments and credential helpers. Session authority and evidence attribution are enforced at intake. Webhooks authenticate raw bytes before decoding JSON. Artifacts credentials stay on their configured Worker origin.
+- **Performance and reliability.** PostgreSQL verification reads and relationship writes use fewer round trips. SQLite listings use indexed seeks and bounded hydration. Workers refill promptly and wake on committed jobs. Repository previews and Git response framing bound memory use, and candidate assembly holds project locks for less time.
+- **Verification.** CI adds a required live PostgreSQL integration gate for submission recovery, verification scheduling and equivalent final Git trees. Regression suites also exercise bounded workflow imports, scoped reads and two-container writer failover.
+
+**Upgrade.** Back up and restore-test PostgreSQL and Git together, then drain
+writers and workers. If you import GitHub Actions workflows, compare stored
+definitions with the original YAML before reuse. New imports reject unsupported
+controls such as branch filters, matrices and conditions. Check that PostgreSQL
+metadata feeds remain append-only with their default ascending `CACHE 1`
+sequence, and review mirror divergence before intentional reconciliation.
+See the [workflow contract](docs/source/27-workflows-actions.md) and
+[replication guide](docs/source/23-tls-deployment.md) for details.
+
+This is an experimental self-hosted release. The tests cover controlled fixtures.
+Production capacity, deployed failover and 1,000-agent end-to-end operation
+remain unverified.
 
 ## [0.2.0] — 2026-11-10
 
