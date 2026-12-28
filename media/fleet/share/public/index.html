@@ -1,0 +1,368 @@
+<!doctype html>
+<html lang="en">
+  <meta charset="utf-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1" />
+  <title>Source · 250 agents. Keep GitHub as origin.</title>
+  <meta
+    name="description"
+    content="Inspect 250 proposals from ten private repositories and try Source as a second Git remote."
+  />
+  <meta
+    property="og:image"
+    content="https://kujo-source-agents-90b1182.devio-digital.workers.dev/poster-mono.jpg"
+  />
+  <style>
+    * {
+      font-synthesis: none;
+    }
+    b,
+    strong {
+      font-weight: 400;
+      text-decoration: underline;
+      text-underline-offset: 4px;
+    }
+    @font-face {
+      font-family: "Departure Mono";
+      src: url(DepartureMono-Regular.woff2) format("woff2");
+      font-weight: 400;
+      font-display: swap;
+    }
+    body {
+      margin: 0;
+      background: white;
+      color: black;
+      font:
+        16px/1.5 "Departure Mono",
+        monospace;
+    }
+    main {
+      width: min(92vw, 1160px, 132vh);
+      margin: 4vh auto;
+    }
+    header,
+    footer,
+    h1 {
+      display: flex;
+      gap: 1em;
+      flex-wrap: wrap;
+      align-items: center;
+    }
+    h1 {
+      font-size: clamp(20px, 3vw, 30px);
+      font-weight: 400;
+      gap: 0.55em;
+      margin-right: auto;
+    }
+    video {
+      width: 100%;
+      aspect-ratio: 16/9;
+      display: block;
+      background: white;
+      border-block: 2px solid black;
+    }
+    video::cue {
+      font-family: "Departure Mono", monospace;
+      color: white;
+      background: black;
+    }
+    footer {
+      margin-top: 1.4em;
+    }
+    span {
+      margin-right: auto;
+    }
+    a {
+      color: black;
+      text-underline-offset: 5px;
+    }
+    header a,
+    a[download] {
+      background: black;
+      color: white;
+      padding: 0.45em 0.85em;
+      text-decoration: none;
+    }
+    a:hover {
+      text-decoration: underline;
+    }
+    section {
+      padding: 1em 0;
+      border-bottom: 2px solid;
+    }
+    h2 {
+      font-size: 1.3em;
+      font-weight: 400;
+    }
+    button {
+      border: 2px solid;
+      font: inherit;
+      background: white;
+      color: black;
+      padding: 0.55em 0.8em;
+      margin: 0 0.7em 0.6em 0;
+      cursor: pointer;
+    }
+    button[aria-pressed="true"] {
+      background: black;
+      color: white;
+      border-color: black;
+    }
+    pre {
+      font: inherit;
+      white-space: pre-wrap;
+      overflow-wrap: anywhere;
+      background: #eee;
+      padding: 1em;
+    }
+    #bars > div {
+      margin: 1em 0;
+    }
+    #bars > div > div {
+      height: 22px;
+      background: black;
+      margin-top: 4px;
+    }
+    summary {
+      cursor: pointer;
+    }
+    #grid {
+      display: grid;
+      grid-template-columns: repeat(25, 1fr);
+      gap: 4px;
+      margin: 18px 0;
+    }
+    #grid button {
+      padding: 0;
+      margin: 0;
+      aspect-ratio: 1;
+      font-size: 14px;
+      border: 1px solid;
+    }
+    #grid button:hover,
+    button:focus-visible {
+      outline: 3px double black;
+      outline-offset: 2px;
+    }
+    #grid button[aria-pressed="true"] {
+      background: black;
+      color: white;
+    }
+    select {
+      font: inherit;
+      color: black;
+      background: white;
+      padding: 0.45em;
+    }
+    h2 {
+      margin-top: 1.4em;
+    }
+    @media (max-width: 800px) {
+      #grid {
+        grid-template-columns: repeat(10, 1fr);
+      }
+      #grid button {
+        font-size: 11px;
+      }
+    }
+  </style>
+  <main>
+    <header>
+      <h1><img src="K.svg" width="36" height="36" alt="" />Kujo / Source</h1>
+      <a href="https://github.com/kujolang/source">Try Source</a>
+    </header>
+    <video
+      controls
+      playsinline
+      preload="metadata"
+      poster="poster-mono.jpg"
+      src="SourceFleet.mp4?v=mono"
+      aria-label="Source workflow demonstration"
+    >
+      <track kind="captions" src="captions.vtt" srclang="en" label="English" />
+    </video>
+    <footer>
+      <span>01:08 · 1080p · English CC</span
+      ><a href="transcript.txt">Transcript</a
+      ><a download href="SourceFleet.mp4">Download MP4</a>
+    </footer>
+    <section>
+      <h2>250 proposals. Pick a commit.</h2>
+      <p>
+        Each square represents one proposal from the November 10, 2026
+        benchmark. Select a repository or an agent to inspect its trail.
+      </p>
+      <label
+        >Repository
+        <select id="repo">
+          <option value="-1">All 10</option>
+        </select></label
+      >
+      <div id="grid" aria-label="Agent proposals"></div>
+      <pre id="detail" aria-live="polite"></pre>
+      <p>
+        Source assembled 25 compatible changes per repository. Checking ten
+        assembled candidates took <strong>240 fewer checker runs</strong> than
+        checking each proposal separately. All proposals remained in Git
+        history, and the final trees matched the baseline.
+      </p>
+      <details>
+        <summary>What did the benchmark measure?</summary>
+        <p>
+          One local host ran 250 concurrent agent processes against ten private
+          repositories with a shared-address rate limit of 1,000 per minute for
+          pushes and submissions. Each agent committed an independent file. A
+          fixed Git-content checker verified the candidates. The harness
+          automated maintainer decisions.
+        </p>
+        <p>
+          The comparison measured checker executions against a per-proposal
+          baseline. It did not benchmark GitHub, application CI or production
+          throughput. The separate 250-agent test against one repository timed
+          out during submission.
+        </p>
+        <p>
+          <a
+            href="https://github.com/kujolang/source/blob/90b1182/docs/validation/benchmarks/agents-250-repos-10-telemetry.json"
+            >Passing report</a
+          >
+          ·
+          <a
+            href="https://github.com/kujolang/source/blob/90b1182/docs/validation/benchmarks/agents-250-repos-1-header-timeouts.json"
+            >Single-repository report</a
+          >
+          · <a href="proof.json">Film data</a>
+        </p>
+      </details>
+    </section>
+    <section>
+      <h2>What changes for an agent team?</h2>
+      <p>
+        <b>Trace a change.</b> Reviewers can follow a commit back to its work
+        item, agent session and evidence. The local demo below returns all four
+        IDs from a single submission.
+      </p>
+      <p>
+        <b>Verify the combined result.</b> Source can assemble compatible
+        proposals into a candidate, deduplicate verification jobs and reuse
+        results for an exact match. Only an authorized reviewer can approve
+        promotion through the review workflow.
+      </p>
+      <p>
+        <b>Limit each agent’s role.</b> Give contributors scoped, expiring
+        capabilities to read, push and submit. Keep review authority separate.
+        The
+        <a href="https://kujo-source-b9f6d03.devio-digital.workers.dev/"
+          >three-agent demo</a
+        >
+        shows what happens when a contributor tries to approve its own change.
+      </p>
+      <p>
+        <b>Recover a lost reply.</b> On PostgreSQL, an agent that submitted with
+        a unique key can
+        <a
+          href="https://github.com/kujolang/source/blob/main/docs/source/18-source-submit.md#recoverable-submissions-postgresql"
+          >retrieve the committed result</a
+        >
+        without pushing again.
+      </p>
+    </section>
+    <section>
+      <h2>Keep GitHub as origin</h2>
+      <p>
+        Keep your existing GitHub workflow, including
+        <a
+          href="https://docs.github.com/en/copilot/how-tos/copilot-on-github/use-copilot-agents/kick-off-a-task"
+          >Copilot pull requests</a
+        >. Pilot Source on one project where you want to review several agents’
+        changes together. Each Source submission links a work item, session,
+        change and evidence. Reviewers can check the exact combined candidate
+        before promotion.
+      </p>
+      <p>
+        Start with an empty Source repository matching your default branch. With
+        the CLI installed and credentials configured, run these commands from
+        your working checkout. Set CLI to the absolute path of bin/source.js and
+        SOURCE_URL to the Source Git URL.
+      </p>
+      <pre>
+node "$CLI" sync --url "$SOURCE_URL"
+git remote
+git rev-parse --abbrev-ref 'main@{upstream}'</pre
+      >
+      <p>
+        Sync copies local branches and tags explicitly. It leaves origin and
+        upstream tracking intact. GitHub issues and pull requests stay on
+        GitHub. Sync alone creates no review decision.
+      </p>
+      <p>
+        Commit a feature on a branch, then submit it before syncing it onto
+        Source’s default branch.
+      </p>
+      <pre>node "$CLI" submit --intent "Document review"</pre>
+      <details>
+        <summary>Inspect the local CLI run</summary>
+        <p>
+          The film uses an example GitHub URL and a local Source server. No
+          GitHub connection was needed. The submission left main unchanged.
+        </p>
+        <pre id="local"></pre>
+      </details>
+      <footer>
+        <a href="https://github.com/kujolang/source#keep-github-as-origin"
+          >Setup guide</a
+        ><a href="https://github.com/kujolang/source/tree/main/media/fleet"
+          >Replay the demo</a
+        ><a href="https://kujo-source-b9f6d03.devio-digital.workers.dev/"
+          >Watch the conflict demo</a
+        >
+      </footer>
+    </section>
+  </main>
+  <script>
+    fetch("proof.json")
+      .then((r) => r.json())
+      .then((data) => {
+        const repo = document.querySelector("#repo"),
+          grid = document.querySelector("#grid");
+        for (let i = 0; i < 10; i++) repo.add(new Option("Repo " + (i + 1), i));
+        document.querySelector("#local").textContent = JSON.stringify(
+          { sync: data.sync, submit: data.submit },
+          null,
+          2,
+        );
+        function draw() {
+          grid.replaceChildren();
+          for (const p of data.proposals.filter(
+            (p) => repo.value === "-1" || p.repoIndex === Number(repo.value),
+          )) {
+            const b = document.createElement("button");
+            b.textContent = p.index;
+            b.setAttribute(
+              "aria-label",
+              "Agent " + p.index + " commit " + p.commit,
+            );
+            b.onclick = () => {
+              for (const item of grid.children)
+                item.setAttribute("aria-pressed", item === b);
+              document.querySelector("#detail").textContent = [
+                "Repo " +
+                  (p.repoIndex + 1) +
+                  "   /   Agent " +
+                  p.index +
+                  "   /   " +
+                  p.commit,
+                "Work       " + p.workId,
+                "Session    " + p.sessionId,
+                "Change     " + p.changeId,
+                "Evidence   " + p.evidenceId,
+              ].join("\n");
+            };
+            grid.append(b);
+          }
+          grid.firstChild.click();
+        }
+        repo.onchange = draw;
+        draw();
+      });
+  </script>
+</html>
