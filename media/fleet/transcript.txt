@@ -1,0 +1,33 @@
+Two hundred fifty agents. Every proposal landed.
+
+And you can keep GitHub as your origin.
+
+Ten private repositories. Concurrent agent processes.
+
+Each test agent committed a separate file.
+
+Source grouped twenty-five proposals per repository.
+
+The baseline ran two hundred fifty checks.
+
+Source ran ten. The final file trees matched.
+
+One local benchmark. A single repository timed out.
+
+Here's how to try Source alongside GitHub.
+
+Add Source as a second Git remote.
+
+Sync local branches and tags. Keep your upstream.
+
+Now your agent commits a change.
+
+Submit it for review with a clear intent.
+
+Source links the task, session, change and evidence.
+
+Reviewers can trace the commit before it lands.
+
+Keep GitHub. Start with one team.
+
+Source, from Kujo.

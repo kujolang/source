@@ -1,0 +1,98 @@
+{
+  "model_id": "eleven_v4",
+  "voice_id": "eXpIbVcVbLo8ZJQDlDnl",
+  "settings": {
+    "stability": 0.5
+  },
+  "bed_db": 0,
+  "duck_db": 7,
+  "attack_ms": 180,
+  "release_ms": 350,
+  "cues": [
+    {
+      "start": 0.08,
+      "end": 3.98,
+      "text": "Two hundred fifty agents. Every proposal landed."
+    },
+    {
+      "start": 4.08,
+      "end": 7.98,
+      "text": "And you can keep GitHub as your origin."
+    },
+    {
+      "start": 8.08,
+      "end": 11.98,
+      "text": "Ten private repositories. Concurrent agent processes."
+    },
+    {
+      "start": 12.08,
+      "end": 15.98,
+      "text": "Each test agent committed a separate file."
+    },
+    {
+      "start": 16.08,
+      "end": 19.98,
+      "text": "Source grouped twenty-five proposals per repository."
+    },
+    {
+      "start": 20.08,
+      "end": 23.98,
+      "text": "The baseline ran two hundred fifty checks."
+    },
+    {
+      "start": 24.08,
+      "end": 27.98,
+      "text": "Source ran ten. The final file trees matched."
+    },
+    {
+      "start": 28.08,
+      "end": 31.98,
+      "text": "One local benchmark. A single repository timed out."
+    },
+    {
+      "start": 32.08,
+      "end": 35.98,
+      "text": "Here's how to try Source alongside GitHub."
+    },
+    {
+      "start": 36.08,
+      "end": 39.98,
+      "text": "Add Source as a second Git remote."
+    },
+    {
+      "start": 40.08,
+      "end": 43.98,
+      "text": "Sync local branches and tags. Keep your upstream."
+    },
+    {
+      "start": 44.08,
+      "end": 47.98,
+      "text": "Now your agent commits a change."
+    },
+    {
+      "start": 48.08,
+      "end": 51.98,
+      "text": "Submit it for review with a clear intent."
+    },
+    {
+      "start": 52.08,
+      "end": 55.98,
+      "text": "Source links the task, session, change and evidence."
+    },
+    {
+      "start": 56.08,
+      "end": 59.98,
+      "text": "Reviewers can trace the commit before it lands."
+    },
+    {
+      "start": 60.08,
+      "end": 63.98,
+      "text": "Keep GitHub. Start with one team."
+    },
+    {
+      "start": 64.08,
+      "end": 67.98,
+      "text": "Source, from Kujo."
+    }
+  ]
+}
