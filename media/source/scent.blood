@@ -1,0 +1,80 @@
+/// The grid follows git ls-files order. The editor and critic separate from the index.
+namespace bloodshot.scent
+
+priv const BG: ui.Color = ui.Color.srgb(255u8, 255u8, 255u8, 1.0)
+priv const PAPER: ui.Color = ui.Color.srgb(0u8, 0u8, 0u8, 1.0)
+priv const INK: ui.Color = ui.Color.srgb(0u8, 0u8, 0u8, 1.0)
+priv const GRAPHITE: ui.Color = ui.Color.srgb(78u8, 78u8, 78u8, 1.0)
+priv const DIM: ui.Color = ui.Color.srgb(201u8, 201u8, 201u8, 1.0)
+
+priv fn panel(mut v: ui.View<bloodshot.PreviewMsg>, key: str, x: f32, y: f32, w: f32, h: f32, ink: ui.Color) {
+    let _ = bloodshot.draw_panel_spec(mut v, key, ui.Rect.new(x, y, w, h), bloodshot.PanelSpec { fill: ink })
+}
+
+@derive(Copy)
+pub struct Index { pub left: f32 }
+
+impl bloodshot.Painter for Index {
+    fn draw(r: Index, sample: bloodshot.Sample, mut stage: bloodshot.Stage, mut v: ui.View<bloodshot.PreviewMsg>) {
+        let t = sample.t_ns
+        let root = v.style(ui.Style { bg: .Some(BG) })
+        v.stack("root", ui.Box { style: root, w: ui.Sizing.Fill, h: ui.Sizing.Fill }) { mut v =>
+            let scan = bloodshot.ramp(t, bloodshot.ms(70), bloodshot.ms(2100))
+            let pull = bloodshot.ramp(t, bloodshot.ms(2400), bloodshot.ms(1100))
+            let settle = 1.0 - (1.0 - pull) * (1.0 - pull)
+            let focus = bloodshot.ramp(t, bloodshot.ms(1880), bloodshot.ms(250))
+            for i in 0..85 {
+                let col = (i % 5).to_f32()
+                let row = (i / 5).to_f32()
+                let x = r.left + col * 68.0
+                let y = 109.0 + row * 20.0
+                let color = if i.to_f32() <= scan * 85.0 { GRAPHITE } else { DIM }
+                let visible = bloodshot.mix_color(color, BG, pull)
+                panel(mut v, "file$i", x, y, 55.0, 13.0, visible)
+                panel(mut v, "tab$i", x + 4.0, y + 4.0, 5.0, 5.0, BG)
+            }
+            let edge = 109.0 + 335.0 * scan
+            panel(mut v, "scanner", r.left - 8.0, edge, 344.0, 2.0, bloodshot.mix_color(PAPER, BG, pull))
+            for j in 0..2 {
+                let x0 = if j == 0 { r.left + 204.0 } else { r.left + 68.0 }
+                let y0 = if j == 0 { 309.0 } else { 329.0 }
+                let x = x0 + (r.left + 12.0 + j.to_f32() * 169.0 - x0) * settle
+                let y = y0 + (180.0 - y0) * settle
+                let w = 55.0 + 78.0 * settle
+                let h = 13.0 + 171.0 * settle
+                let ink = bloodshot.mix_color(DIM, INK, focus)
+                panel(mut v, "focus$j", x, y, w, h, ink)
+                panel(mut v, "spine$j", x + 4.0 + 10.0 * settle, y + 4.0 + 11.0 * settle, 5.0 + 24.0 * settle, 5.0 + 22.0 * settle, BG)
+                for k in 0..6 {
+                    let width = if k == 5 { 57.0 } else { 105.0 }
+                    panel(mut v, "text$j-$k", x + 14.0, y + 6.0 + (54.0 + 17.0 * k.to_f32()) * settle, 1.0 + width * settle, 1.0 + 4.0 * settle, bloodshot.mix_color(ink, BG, settle))
+                }
+            }
+        }
+    }
+}
+priv fn index_scene() -> bloodshot.Scene<Index> needs { std.sys.Fs, bloodshot.TextHost } fails { bloodshot.Error } {
+    let seq = bloodshot.Seq.new()
+    let _ = seq.beat("Select")
+    let end = bloodshot.ms(8000)
+    seq.seek(end)
+    let track = audio.sfx.Track.new(end, 48000u32)
+    track.add_harmonic_tick(2.0, 494.0, -0.25, -17.0)
+    track.add_anticipation_riser(3.5, 1.0, -24.0)
+    track.add_harmonic_tick(3.5, 740.0, 0.22, -15.0)
+    let path = "target/scent.wav"
+    bloodshot.write_wav_i16(path, track.master_clean(-21.5, -2.5))?
+    bloodshot.Scene<Index> {
+        title: "Scent", duration_ns: end, tl: seq.compile_timeline()?
+        spec: bloodshot.CanvasSpec { fps: bloodshot.Fps(24u32), ..bloodshot.CanvasSpec.hd1080p60() }
+        rig: Index { left: 554.0 }
+        audio: [bloodshot.AudioClip.single(path)]
+    }
+}
+pub fn main() -> u8 {
+    provide { bloodshot.FilmHost } {
+        try { bloodshot.run_cli(index_scene()?) } catch {
+            e => { std.sys.Stdio.eprintln(e.detail); 1u8 }
+        }
+    }
+}

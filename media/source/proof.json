@@ -1,0 +1,59 @@
+{
+  "profile": "local-scripted-clients",
+  "approvals": "scripted maintainer",
+  "clients": [
+    {
+      "label": "agent-theme",
+      "workId": "W1",
+      "sessionId": "S1",
+      "changeId": "C1",
+      "head": "82375584",
+      "unauthorizedApprovalStatus": 403
+    },
+    {
+      "label": "agent-docs",
+      "workId": "W2",
+      "sessionId": "S2",
+      "changeId": "C2",
+      "head": "a3543c94",
+      "unauthorizedApprovalStatus": 403
+    },
+    {
+      "label": "agent-pages",
+      "workId": "W3",
+      "sessionId": "S3",
+      "changeId": "C3",
+      "head": "919832ae",
+      "unauthorizedApprovalStatus": 403
+    }
+  ],
+  "recovery": [
+    {
+      "originalChange": "C2",
+      "revisedChange": "C4",
+      "staleRejected": true,
+      "mergeConflict": false
+    },
+    {
+      "originalChange": "C3",
+      "revisedChange": "C5",
+      "staleRejected": true,
+      "mergeConflict": true
+    }
+  ],
+  "decisions": [
+    "D1",
+    "D3",
+    "D5"
+  ],
+  "before": {
+    "theme": "light",
+    "pageSize": 10
+  },
+  "finalSettings": {
+    "theme": "dark",
+    "pageSize": 20
+  },
+  "docs": "Changes require evidence and review.",
+  "finalCommit": "7670fe24"
+}

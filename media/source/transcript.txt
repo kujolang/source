@@ -1,0 +1,19 @@
+Keep both edits when two agents collide.
+
+Here's Source running a local Git demo.
+
+Three scripted agents submit changes in parallel.
+
+None can approve its own work.
+
+A scripted maintainer accepts the dark theme.
+
+Now two proposals are stale. Source blocks both.
+
+Docs rebase cleanly. Page size hits a conflict.
+
+The demo keeps both edits and reruns checks.
+
+Dark theme. Twenty per page. Docs included.
+
+Source, from Kujo.

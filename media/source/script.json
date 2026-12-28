@@ -1,0 +1,63 @@
+{
+  "model_id": "eleven_v4",
+  "voice_id": "eXpIbVcVbLo8ZJQDlDnl",
+  "settings": {
+    "stability": 0.5
+  },
+  "bed_db": 0,
+  "duck_db": 7,
+  "attack_ms": 180,
+  "release_ms": 350,
+  "cues": [
+    {
+      "start": 0.08,
+      "end": 3.98,
+      "text": "Keep both edits when two agents collide."
+    },
+    {
+      "start": 4.08,
+      "end": 7.98,
+      "text": "Here's Source running a local Git demo."
+    },
+    {
+      "start": 8.08,
+      "end": 11.98,
+      "text": "Three scripted agents submit changes in parallel."
+    },
+    {
+      "start": 12.08,
+      "end": 15.98,
+      "text": "None can approve its own work."
+    },
+    {
+      "start": 16.08,
+      "end": 19.98,
+      "text": "A scripted maintainer accepts the dark theme."
+    },
+    {
+      "start": 20.08,
+      "end": 23.98,
+      "text": "Now two proposals are stale. Source blocks both."
+    },
+    {
+      "start": 24.08,
+      "end": 27.98,
+      "text": "Docs rebase cleanly. Page size hits a conflict."
+    },
+    {
+      "start": 28.08,
+      "end": 31.98,
+      "text": "The demo keeps both edits and reruns checks."
+    },
+    {
+      "start": 32.08,
+      "end": 35.98,
+      "text": "Dark theme. Twenty per page. Docs included."
+    },
+    {
+      "start": 36.08,
+      "end": 39.98,
+      "text": "Source, from Kujo."
+    }
+  ]
+}

@@ -1,0 +1,9 @@
+{
+  "dependencies": {
+    "@napi-rs/canvas": "^1.2.1",
+    "wawoff2": "^2.0.1"
+  },
+  "devDependencies": {
+    "playwright-core": "1.61.1"
+  }
+}

@@ -1,0 +1,45 @@
+1
+00:00:00,080 --> 00:00:03,117
+Keep both edits when two agents collide.
+
+2
+00:00:04,080 --> 00:00:06,563
+Here's Source running a local Git demo.
+
+3
+00:00:08,080 --> 00:00:11,225
+Three scripted agents
+submit changes in parallel.
+
+4
+00:00:12,080 --> 00:00:14,187
+None can approve its own work.
+
+5
+00:00:16,080 --> 00:00:18,797
+A scripted maintainer
+accepts the dark theme.
+
+6
+00:00:20,080 --> 00:00:23,634
+Now two proposals are stale.
+Source blocks both.
+
+7
+00:00:24,080 --> 00:00:27,976
+Docs rebase cleanly.
+Page size hits a conflict.
+
+8
+00:00:28,080 --> 00:00:31,328
+The demo keeps both
+edits and reruns checks.
+
+9
+00:00:32,080 --> 00:00:35,556
+Dark theme. Twenty per page.
+Docs included.
+
+10
+00:00:36,080 --> 00:00:37,915
+Source, from Kujo.
