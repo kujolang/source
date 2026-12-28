@@ -1,0 +1,232 @@
+<!doctype html>
+<html lang="en">
+  <meta charset="utf-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1" />
+  <title>Source · Keep both edits.</title>
+  <meta
+    name="description"
+    content="Watch three scripted agents submit real Git changes and recover from a conflict in Source."
+  />
+  <meta
+    property="og:image"
+    content="https://kujo-source-b9f6d03.devio-digital.workers.dev/poster-mono.jpg"
+  />
+  <style>
+    @font-face {
+      font-family: "Departure Mono";
+      src: url(DepartureMono-Regular.woff2) format("woff2");
+      font-weight: 400;
+      font-display: swap;
+    }
+    body {
+      margin: 0;
+      background: white;
+      color: black;
+      font:
+        16px/1.5 "Departure Mono",
+        monospace;
+    }
+    main {
+      width: min(92vw, 1160px, 132vh);
+      margin: 4vh auto;
+    }
+    header,
+    footer,
+    h1 {
+      display: flex;
+      gap: 1em;
+      flex-wrap: wrap;
+      align-items: center;
+    }
+    h1 {
+      font-size: clamp(20px, 3vw, 30px);
+      font-weight: 400;
+      gap: 0.55em;
+      margin-right: auto;
+    }
+    video {
+      width: 100%;
+      aspect-ratio: 16/9;
+      display: block;
+      background: white;
+      border-block: 2px solid black;
+    }
+    video::cue {
+      font-family: "Departure Mono", monospace;
+      color: white;
+      background: black;
+    }
+    footer {
+      margin-top: 1.4em;
+    }
+    span {
+      margin-right: auto;
+    }
+    a {
+      color: black;
+      text-underline-offset: 5px;
+    }
+    header a,
+    a[download] {
+      background: black;
+      color: white;
+      padding: 0.45em 0.85em;
+      text-decoration: none;
+    }
+    a:hover {
+      text-decoration: underline;
+    }
+    section {
+      padding: 1em 0;
+      border-bottom: 2px solid;
+    }
+    h2 {
+      font-size: 1.3em;
+      font-weight: 400;
+    }
+    button {
+      border: 2px solid;
+      font: inherit;
+      background: white;
+      color: black;
+      padding: 0.55em 0.8em;
+      margin: 0 0.7em 0.6em 0;
+      cursor: pointer;
+    }
+    button[aria-pressed="true"] {
+      background: black;
+      color: white;
+      border-color: black;
+    }
+    pre {
+      font: inherit;
+      white-space: pre-wrap;
+      overflow-wrap: anywhere;
+      background: #eee;
+      padding: 1em;
+    }
+    #bars > div {
+      margin: 1em 0;
+    }
+    #bars > div > div {
+      height: 22px;
+      background: black;
+      margin-top: 4px;
+    }
+    summary {
+      cursor: pointer;
+    }
+  </style>
+  <main>
+    <header>
+      <h1><img src="K.svg" width="36" height="36" alt="" />Kujo / Source</h1>
+      <a href="https://github.com/kujolang/source">Try Source</a>
+    </header>
+    <video
+      controls
+      playsinline
+      preload="metadata"
+      poster="poster-mono.jpg"
+      src="Source.mp4?v=mono"
+      aria-label="Source workflow demonstration"
+    >
+      <track kind="captions" src="captions.vtt" srclang="en" label="English" />
+    </video>
+    <section>
+      <h2>Three agents. One shared branch.</h2>
+      <p>
+        The theme and page size edits touched the same line. Inspect the Git
+        changes behind the film.
+      </p>
+      <nav aria-label="Inspect the run"></nav>
+      <p id="explain"></p>
+      <pre id="response" aria-live="polite"></pre>
+    </section>
+    <section>
+      <h2>Run the demo locally</h2>
+      <p>
+        From a checkout of
+        <a href="https://github.com/kujolang/source">Source</a> with Git and a
+        supported Node.js version installed, run
+      </p>
+      <pre>
+npm ci
+npm run demo:contest -- --trace</pre
+      >
+      <p>
+        Each scripted client has its own checkout, work item and session. A
+        scripted maintainer reviews the evidence. Source blocks stale changes.
+        The demo script resolves the settings conflict and submits fresh
+        revisions for verification.
+      </p>
+      <p>
+        This experimental local demo uses real Git commits. It needs no model
+        key or cloud account. The
+        <a href="https://github.com/kujolang/source/tree/main/media/source"
+          >film files</a
+        >
+        include selected results from the recorded run.
+      </p>
+    </section>
+    <footer>
+      <span>00:40 · 1080p · English CC</span><a href="proof.json">Results</a
+      ><a href="transcript.txt">Transcript</a
+      ><a download href="Source.mp4">Download MP4</a>
+    </footer>
+  </main>
+  <script>
+    fetch("proof.json")
+      .then((r) => r.json())
+      .then((data) => {
+        const nav = document.querySelector("nav");
+        const views = [
+          [
+            "Proposals",
+            "Each change has a session, work item and Git commit.",
+            data.clients,
+          ],
+          [
+            "Review",
+            "All three agents received HTTP 403 when they tried to approve their own work.",
+            data.clients.map((c) => [c.label, c.unauthorizedApprovalStatus]),
+          ],
+          [
+            "Revisions",
+            "The docs rebased cleanly. The settings edit needed a conflict resolution.",
+            data.recovery,
+          ],
+          [
+            "Decisions",
+            "The scripted maintainer accepted the theme change and both revisions.",
+            data.decisions,
+          ],
+          [
+            "Final files",
+            "The final commit retains both settings and the review instructions.",
+            {
+              main: data.finalCommit,
+              before: data.before,
+              "settings.json": data.finalSettings,
+              "README.md": data.docs,
+            },
+          ],
+        ];
+        for (const [name, description, value] of views) {
+          const b = document.createElement("button");
+          b.textContent = name;
+          b.onclick = () => {
+            for (const item of nav.children)
+              item.setAttribute("aria-pressed", item === b);
+            document.querySelector("#explain").textContent = description;
+            document.querySelector("#response").textContent = JSON.stringify(
+              value,
+              null,
+              2,
+            );
+          };
+          nav.append(b);
+        }
+        nav.children[4].click();
+      });
+  </script>
+</html>

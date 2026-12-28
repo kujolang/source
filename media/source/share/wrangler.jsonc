@@ -1,0 +1,6 @@
+{
+  "name": "kujo-source-b9f6d03",
+  "compatibility_date": "2026-01-01",
+  "workers_dev": true,
+  "assets": {"directory":"./public"}
+}
