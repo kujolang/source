@@ -1,74 +1,77 @@
 1
-00:00:00,080 --> 00:00:03,952
-Two hundred fifty agents.
-Every proposal landed.
+00:00:00,080 --> 00:00:03,492
+Your agents push in parallel.
+Can review keep up?
 
 2
-00:00:04,080 --> 00:00:06,381
-And you can keep GitHub as your origin.
+00:00:04,080 --> 00:00:06,348
+Source put that question to the test.
 
 3
-00:00:08,080 --> 00:00:11,954
-Ten private repositories.
-Concurrent agent processes.
+00:00:08,080 --> 00:00:11,016
+Two hundred fifty agents
+pushed concurrently.
 
 4
-00:00:12,080 --> 00:00:14,633
-Each test agent committed a separate file.
+00:00:12,080 --> 00:00:15,817
+Ten private repositories.
+One file per agent.
 
 5
-00:00:16,080 --> 00:00:19,418
+00:00:16,080 --> 00:00:19,953
+Checking each proposal separately
+took two hundred fifty runs.
+
+6
+00:00:20,080 --> 00:00:23,418
 Source grouped twenty-five
 proposals per repository.
 
-6
-00:00:20,080 --> 00:00:22,968
-The baseline ran two hundred fifty checks.
-
 7
-00:00:24,080 --> 00:00:27,566
-Source ran ten.
-The final file trees matched.
+00:00:24,080 --> 00:00:27,000
+One check per group. Ten runs total.
 
 8
-00:00:28,080 --> 00:00:31,953
-One local benchmark.
-A single repository timed out.
+00:00:28,080 --> 00:00:31,652
+Every proposal landed.
+The final trees matched.
 
 9
-00:00:32,080 --> 00:00:34,643
-Here's how to try Source alongside GitHub.
+00:00:32,080 --> 00:00:35,945
+That was across ten repos.
+One repo timed out.
 
 10
-00:00:36,080 --> 00:00:38,493
-Add Source as a second Git remote.
+00:00:36,080 --> 00:00:38,900
+Now follow one agent's
+commit through Source.
 
 11
-00:00:40,080 --> 00:00:43,559
-Sync local branches and tags.
-Keep your upstream.
-
-12
-00:00:44,080 --> 00:00:46,079
-Now your agent commits a change.
-
-13
-00:00:48,080 --> 00:00:50,808
+00:00:40,080 --> 00:00:42,808
 Submit it for review with a clear intent.
 
-14
-00:00:52,080 --> 00:00:55,956
+12
+00:00:44,080 --> 00:00:47,956
 Source links the task,
 session, change and evidence.
 
-15
-00:00:56,080 --> 00:00:58,846
+13
+00:00:48,080 --> 00:00:50,846
 Reviewers can trace the
 commit before it lands.
 
+14
+00:00:52,080 --> 00:00:54,287
+Try this without moving off GitHub.
+
+15
+00:00:56,080 --> 00:00:59,559
+Sync local branches and tags.
+Keep your upstream.
+
 16
-00:01:00,080 --> 00:01:02,668
-Keep GitHub. Start with one team.
+00:01:00,080 --> 00:01:03,132
+Keep your origin. Give agents Source.
 
 17
 00:01:04,080 --> 00:01:05,848

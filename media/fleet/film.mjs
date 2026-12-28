@@ -25,7 +25,7 @@ function text(str, x, y, size, col = ink, align = "left") {
   c.fillText(String(str), x, y);
 }
 const { proposals, comparison, sync, submit } = proof;
-const { cos, sin, PI } = Math;
+const { cos, sin } = Math;
 function field(t, x0, y0, scale, col) {
   const points = proposals
     .map(({ index: i, repoIndex: r }) => {
@@ -62,10 +62,12 @@ function grid(x, y, gap, size, col, phase, collapse = 0) {
   }
 }
 async function draw(t) {
-  const n = Math.floor(t / 4),
+  const n = [0, 1, 2, 3, 5, 4, 6, 17, 7, 11, 12, 13, 14, 9, 10, 15, 16][
+      Math.floor(t / 4)
+    ],
     u = t % 4,
     p = ease(u / 0.68);
-  const dark = [0, 3, 5, 7, 10, 12, 14, 15].includes(n),
+  const dark = [0, 3, 5, 7, 10, 12, 14, 15, 17].includes(n),
     f = dark ? white : ink,
     b = dark ? ink : white;
   box(0, 0, W, H, b);
@@ -84,31 +86,70 @@ async function draw(t) {
     line(title, 105, 314, 133);
     rows.forEach(([key, val], i) => {
       const y = 474 + i * 127;
-      box(110, y - 77, 1690 * ease((u - 0.11 * i) / 0.82), 3, f);
+
       line(key, 110, y, 52, 0.22 * i + 0.14);
       line(val, 775, y, 59, 0.22 * i + 0.25);
     });
   };
-  if (n === 0 || n === 15) {
-    field(t, 1470, 539, 0.84 + 0.21 * p, f);
-    if (n === 0) {
-      line("250 agents", 105, 390, 149);
-      line("All 250 proposals", 111, 565, 84, 0.4);
-      line("landed.", 111, 682, 102, 0.64);
-      tag("10 private repos  /  local test", 111, 856, 43);
-    } else {
-      line("Keep GitHub.", 110, 440, 121);
-      line("Try Source.", 108, 619, 128, 0.19);
-      tag("Start with one team.", 109, 804, 51);
+  if (n === 0) {
+    // Parallel columns of actual proposal hashes, converging on a review queue.
+    c.save();
+    c.translate(1395, 520);
+    c.rotate(-0.15);
+    for (let j = -1; j <= 1; j++) {
+      const phase = u * (1.8 + j * 0.3) + j * 0.25;
+      for (let i = -5; i < 6; i++) {
+        const q = i + phase - Math.floor(phase),
+          y = q * 113;
+        const a = proposals[(i - Math.floor(phase) + j * 41 + 252) % 250];
+        const x = j * 266 - 125;
+        c.globalAlpha = clamp(1.2 - Math.abs(q) * 0.19);
+        const hit = Math.abs(q) < 0.52;
+        box(x, y, 249, 99, f);
+        if (!hit) {
+          c.globalAlpha = 1;
+          box(x + 2, y + 2, 245, 95, b);
+          c.globalAlpha = clamp(1.2 - Math.abs(q) * 0.19);
+        }
+        text(a.changeId, x + 17, y + 35, 24, hit ? b : f);
+        text(a.commit, x + 17, y + 79, 39, hit ? b : f);
+      }
     }
-  } else if (n === 1 || n === 8) {
+    c.restore();
+    box(0, 0, 910, H, b);
+    line("Agents push", 101, 343, 116);
+    line("in parallel.", 101, 495, 111, 0.12);
+    line("Can review", 104, 707, 106, 1.34);
+    if (u > 1.6) tag("keep up?", 108, 860, 103);
+  } else if (n === 1) {
     c.drawImage(hero, -u * 15, 97, 2050 + u * 15, 890);
     line("Source", 104, 436, 201);
-    line(n === 1 ? "Keep GitHub" : "Two remotes.", 110, 607, 105, 0.19);
-    line(n === 1 ? "as origin." : "One checkout.", 110, 748, 105, 0.38);
+    line("The concurrent", 110, 615, 89, 0.19);
+    line("push test", 110, 753, 111, 0.38);
+  } else if (n === 17) {
+    const saving = (100 * comparison.checksAvoided) / comparison.baselineChecks;
+    line(saving + "%", 100, 481, 320);
+    line("fewer checks", 110, 625, 110, 0.12);
+    line("All 250 proposals landed.", 109, 845, 73, 0.44);
+    for (let i = 0; i < 250; i++) {
+      const k = ease((u - 0.003 * i) / 0.66);
+      box(
+        1110 + (i % 25) * 27,
+        286 + Math.floor(i / 25) * 32,
+        21 * k,
+        26 * k,
+        f,
+      );
+    }
+    line("Final trees matched", 1109, 698, 54, 0.84);
+  } else if (n === 15) {
+    field(t, 1470, 539, 0.84 + 0.21 * p, f);
+    line("Keep GitHub.", 110, 440, 121);
+    line("Try Source.", 108, 619, 128, 0.19);
+    tag("Start with one team.", 109, 804, 51);
   } else if (n === 2) {
-    line("250 concurrent processes", 105, 260, 101);
-    grid(284, 433, 54, 36, f, u);
+    line("250 concurrent agents", 105, 251, 111);
+    grid(284, 423, 53, 36, f, u);
     line("10 private repositories    /    one host", 111, 930, 52, 0.59);
   } else if (n === 3) {
     line("One file per agent", 105, 302, 134);
@@ -131,8 +172,13 @@ async function draw(t) {
     line("10 assembled candidates", 112, 920, 65, 1.94);
   } else if (n === 5 || n === 6) {
     const src = n === 6;
-    line(src ? "Source" : "Baseline", 107, 283, 127);
-    line(src ? "10" : "250", 98, 631, 314);
+    line(src ? "Source" : "One by one", 107, 283, 127);
+    line(
+      String(src ? comparison.sourceChecks : comparison.baselineChecks),
+      98,
+      631,
+      314,
+    );
     line("checker runs", 110, 780, 83, 0.21);
     for (let i = 0; i < 250; i++) {
       let x = 919 + (i % 25) * 35,
@@ -141,8 +187,8 @@ async function draw(t) {
       box(x, y, 26, 32, f);
       if (src && i % 25 !== 0) box(x + 2, y + 2, 22, 28 * q, b);
     }
-    if (src && u > 0.84) tag("Final trees matched", 924, 844, 59);
-    else if (!src) line("One per proposal", 920, 836, 65, 0.3);
+    if (src && u > 0.84) tag("One per repository", 924, 844, 59);
+    else if (!src) line("Per-proposal baseline", 920, 836, 55, 0.3);
     line("Fixed Git-content check", 110, 920, 41);
   } else if (n === 7) {
     line("Scope of the test", 108, 299, 132);
@@ -206,26 +252,24 @@ async function draw(t) {
     mid("Source", 960, 660, 96);
     mid("kujolang.ai/ecosystem/source/", 960, 790, 47);
   }
-  if (n < 16) {
+  if (n !== 16) {
     box(0, 0, W, 122, b);
-    box(0, 958, W, 122, b);
+    if (n === 0) box(0, 958, W, 122, b);
     text("KUJO   /   Source", 108, 80, 36, f);
     text(
-      n === 0 || (n >= 2 && n <= 7) || n === 14
+      (n >= 1 && n <= 7) || n === 14 || n === 17
         ? "BENCHMARK   /   2026-11-10"
-        : n >= 8 && n <= 13
-          ? "LOCAL DEMO   /   EXAMPLE ORIGIN"
-          : "SECONDARY REMOTE",
+        : n === 0
+          ? "PARALLEL DEVELOPMENT"
+          : n >= 8 && n <= 13
+            ? "LOCAL DEMO   /   EXAMPLE ORIGIN"
+            : "SECONDARY REMOTE",
       1810,
       80,
       34,
       f,
       "right",
     );
-    for (let i = 0; i < 16; i++) {
-      box(110 + i * 107, 995, 92, 3, f);
-      box(110 + i * 107, 990, 92 * clamp(t / 4 - i), 13, f);
-    }
     if (n && u < 0.19) box(0, 0, W * (1 - ease(u / 0.19)), H, f);
   }
 }

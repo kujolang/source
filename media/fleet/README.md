@@ -1,4 +1,4 @@
-# Source · 250 agents. Keep GitHub as origin.
+# Source · Can review keep up with parallel pushes?
 
 [Watch the film and explore the proposals](https://kujo-source-agents-90b1182.devio-digital.workers.dev/) · [Transcript](transcript.txt) · [Recorded fields](proof.json) · [Earlier conflict demo](../source/README.md)
 
@@ -6,9 +6,9 @@
 
 The opening visualizes the [November 10 private-load run](../../docs/validation/benchmarks/agents-250-repos-10-telemetry.json) at b94afc3. The benchmark launched 250 concurrent agent processes on one host. They committed separate files and submitted 25 proposals per repository across ten private repositories. All 250 proposals remained in the final Git ancestry. The timing of the animation is illustrative.
 
-Source assembled one candidate per repository. It verified each exact candidate before promotion. The baseline performed a fixed Git-content check per proposal. Ten checker runs versus 250 eliminated 240 invocations in this fixture. The final trees matched. The harness supplied maintainer decisions and configured shared-address limits of 1,000 pushes and 1,000 submissions per minute.
+Source assembled one candidate per repository. It verified each exact candidate before promotion. The baseline performed a fixed Git-content check per proposal. Ten checker runs versus 250 eliminated 240 invocations in this fixture, a 96% reduction. The final trees matched. The harness supplied maintainer decisions and configured shared-address limits of 1,000 pushes and 1,000 submissions per minute.
 
-This comparison measures checker runs. It gives no GitHub performance comparison, application CI speedup or sustained production capacity guarantee. The [separate single-repository test](../../docs/validation/benchmarks/agents-250-repos-1-header-timeouts.json) timed out during submission. The [validation record](../../docs/validation/concurrency-results.md) includes earlier failures.
+This comparison measures checker runs. It gives no GitHub or GitLab performance comparison, application CI speedup or sustained production capacity guarantee. The [separate single-repository test](../../docs/validation/benchmarks/agents-250-repos-1-header-timeouts.json) timed out during submission. The [validation record](../../docs/validation/concurrency-results.md) includes earlier failures.
 
 ## Try the transition
 

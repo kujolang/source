@@ -1,26 +1,22 @@
-Two hundred fifty agents. Every proposal landed.
+Your agents push in parallel. Can review keep up?
 
-And you can keep GitHub as your origin.
+Source put that question to the test.
 
-Ten private repositories. Concurrent agent processes.
+Two hundred fifty agents pushed concurrently.
 
-Each test agent committed a separate file.
+Ten private repositories. One file per agent.
+
+Checking each proposal separately took two hundred fifty runs.
 
 Source grouped twenty-five proposals per repository.
 
-The baseline ran two hundred fifty checks.
+One check per group. Ten runs total.
 
-Source ran ten. The final file trees matched.
+Every proposal landed. The final trees matched.
 
-One local benchmark. A single repository timed out.
+That was across ten repos. One repo timed out.
 
-Here's how to try Source alongside GitHub.
-
-Add Source as a second Git remote.
-
-Sync local branches and tags. Keep your upstream.
-
-Now your agent commits a change.
+Now follow one agent's commit through Source.
 
 Submit it for review with a clear intent.
 
@@ -28,6 +24,10 @@ Source links the task, session, change and evidence.
 
 Reviewers can trace the commit before it lands.
 
-Keep GitHub. Start with one team.
+Try this without moving off GitHub.
+
+Sync local branches and tags. Keep your upstream.
+
+Keep your origin. Give agents Source.
 
 Source, from Kujo.
