@@ -2,10 +2,10 @@
 <html lang="en">
   <meta charset="utf-8" />
   <meta name="viewport" content="width=device-width, initial-scale=1" />
-  <title>Source · 250 agents. Keep GitHub as origin.</title>
+  <title>Source · Can review keep up with parallel pushes?</title>
   <meta
     name="description"
-    content="Inspect 250 proposals from ten private repositories and try Source as a second Git remote."
+    content="See how Source verified 250 proposals across ten private repositories in ten Git-content checks."
   />
   <meta
     property="og:image"
@@ -175,7 +175,7 @@
       playsinline
       preload="metadata"
       poster="poster-mono.jpg"
-      src="SourceFleet.mp4?v=mono"
+      src="SourceFleet.mp4?v=parallel"
       aria-label="Source workflow demonstration"
     >
       <track kind="captions" src="captions.vtt" srclang="en" label="English" />
@@ -201,7 +201,7 @@
       <pre id="detail" aria-live="polite"></pre>
       <p>
         Source assembled 25 compatible changes per repository. Checking ten
-        assembled candidates took <strong>240 fewer checker runs</strong> than
+        assembled candidates took <strong>96% fewer checker runs</strong> than
         checking each proposal separately. All proposals remained in Git
         history, and the final trees matched the baseline.
       </p>
@@ -216,7 +216,7 @@
         </p>
         <p>
           The comparison measured checker executions against a per-proposal
-          baseline. It did not benchmark GitHub, application CI or production
+          baseline. It did not benchmark GitHub, GitLab, application CI or production
           throughput. The separate 250-agent test against one repository timed
           out during submission.
         </p>
